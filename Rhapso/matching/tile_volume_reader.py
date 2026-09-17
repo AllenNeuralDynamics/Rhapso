@@ -138,12 +138,28 @@ class TileVolumeReader:
 
         single    -- one named channel, the closest thing to today's behaviour
         mean      -- average across channels, for when they are redundant views
-        magnitude -- sqrt(sum of squares), the right reduction when channels are the
+        magnitude -- sqrt(sum of |value|^2), the right reduction when channels are the
                      components of a vector or complex quantity rather than independent
                      measurements
+
+        magnitude is also what makes a complex array work: taking abs() before squaring
+        means one complex channel and two real channels holding the same complex value
+        reduce to the identical result. The PS-OCT orientation tiles come both ways --
+        23 of slice 004 are float32 with a length-2 channel axis, one is complex64 with
+        no channel axis at all -- and magnitude is the only mode that spans that.
         """
         volume = stack[self.timepoint_index]
         channel_count = int(volume.shape[0])
+        is_complex = np.issubdtype(volume.dtype, np.complexfloating)
+
+        if self.channel_mode == "magnitude":
+            return da.sqrt((da.absolute(volume).astype(np.float32) ** 2).sum(axis=0))
+
+        if is_complex:
+            raise ValueError(
+                f"channel_mode {self.channel_mode!r} would keep a complex dtype, which "
+                "the correlator cannot consume; use 'magnitude' for complex data"
+            )
 
         if self.channel_mode == "single":
             if not 0 <= self.channel < channel_count:
@@ -155,9 +171,6 @@ class TileVolumeReader:
 
         if self.channel_mode == "mean":
             return volume.mean(axis=0)
-
-        if self.channel_mode == "magnitude":
-            return da.sqrt((volume.astype(np.float32) ** 2).sum(axis=0))
 
         raise ValueError(
             f"unknown channel_mode {self.channel_mode!r}, expected "
