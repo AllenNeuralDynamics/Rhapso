@@ -73,22 +73,32 @@ class ImageReader:
         
         return data
 
-    def open_zarr_array(self, file_path):
+    def open_zarr_array(self, file_path, storage_options=None):
         """
         Open a Zarr array, trying v3 then v2 stores and credentialed then anonymous access.
 
         Extracted so other stages can reuse the same fallback chain instead of
         reimplementing it -- see Rhapso/matching/tile_volume_reader.py.
+
+        `storage_options` is merged into the fsspec options. It is what lets a virtual
+        store be opened: an fsspec "reference" URL needs remote_protocol/remote_options
+        naming where the referenced chunks actually live, which cannot be inferred from
+        the URL alone.
         """
         full_path = str(file_path).rstrip("/")
         root_path = full_path.replace("s3://", "", 1)
 
         def open_zarr(anon):
+            options = {"anon": anon}
+
+            if storage_options:
+                options.update(storage_options)
+
             # Zarr v3 path
             if hasattr(zarr.storage, "FsspecStore"):
                 store = zarr.storage.FsspecStore.from_url(
                     full_path,
-                    storage_options={"anon": anon},
+                    storage_options=options,
                     read_only=True,
                 )
                 return zarr.open(store, mode="r")
