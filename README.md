@@ -49,6 +49,7 @@ Questions or want to contribute? Please open an issue..
 ## Supported Features
 - **Interest Point Detection** - DOG based feature detection
 - **Interest Point Matching** - Descriptor based RANSAC to match feature points
+- **Phase Correlation Matching** - FFT based overlap registration for data without localisable features
 - **Global Optimization** - Align matched features between tile pairs globally
 - **Affine Fusion** - Fuse tiles using generated alignments up to affine
 - **Multiscale** - Add lower resolution scaling to dataset
@@ -356,6 +357,47 @@ The ranges below are examples intended to explain the available parameters, what
 | `regularization_weight`   | RANSAC              | Weight applied to the regularization term                         | .05 - 1.0      |
 
 ```
+<br>
+
+### Phase Correlation
+
+An alternative to detection + matching for data whose signal is speckle or diffuse
+texture rather than localisable blobs. It measures a displacement in every overlap by
+FFT and writes the results as ordinary point correspondences, so the solver and fusion
+stages are unchanged. Set `use_phase_correlation: true` in the param file.
+
+```
+| Parameter                 | Feature / step   | What it does                                                        | Example range        |
+| :------------------------ | :--------------- | :------------------------------------------------------------------ | :------------------- |
+| `pc_method`               | Correlation      | `phase` whitens magnitude for a sharp peak; `ncc` gives a [-1,1] score | phase, ncc         |
+| `pc_window`               | Correlation      | Hann window before the FFT, suppressing wrap-around edge energy      | true / false         |
+| `pc_channel_mode`         | Channel handling | `single` one channel, `mean` average, `magnitude` root-sum-of-squares | single, mean, magnitude |
+| `pc_channel`              | Channel handling | Which channel, when `pc_channel_mode` is `single`                    | 0 - N                |
+| `pc_cutout_mode`          | Sampling         | `single` one box per overlap, `grid` several spread through it        | single, grid         |
+| `pc_cutout_size`          | Sampling         | Box size in xyz voxels, grid mode                                    | [64,64,32] - [256,256,128] |
+| `pc_grid_counts`          | Sampling         | Boxes per axis. Needs > 1 per axis before an affine stage can fit    | [2,2,1] - [4,4,2]    |
+| `pc_max_cutout`           | Sampling         | Cap on the box size in single mode                                   | [512,512,256]        |
+| `pc_edge_margin`          | Masking          | Voxels trimmed from each tile edge; `[[0,0,0],[25,0,0]]` for low/high | [0,0,0] - [32,0,0]   |
+| `pc_peak_mode`            | Peak refinement  | `absolute` argmax, `centroid` weighted mean, `quadratic` Newton step | absolute, centroid, quadratic |
+| `pc_centroid_radius`      | Peak refinement  | Window radius for the weighted centroid                              | 1 - 4                |
+| `pc_min_peak`             | Quality gate     | Reject correlations weaker than this                                 | 0.05 - 0.4           |
+| `pc_min_peak_ratio`       | Quality gate     | Reject when a runner-up peak is comparable, i.e. ambiguous           | 1.1 - 2.0            |
+| `pc_exclusion_radius`     | Quality gate     | Radius masked around the peak when looking for the runner-up         | 2 - 5                |
+| `pc_max_shift`            | Quality gate     | Reject shifts beyond this, in xyz voxels                             | [32,32,16] - [128,128,64] |
+| `pc_dsxy` / `pc_dsz`      | Optimization     | Downsampling used for the correlation reads                          | 1, 2, 4              |
+| `pc_min_matches_per_pair` | Graph pruning    | Drop a tile pair contributing fewer matches than this                | 1 - 4                |
+| `pc_qc_csv_path`          | QC               | Per-cutout diagnostics, readable by `evaluation/ph_corr_qc.py`       | path or null         |
+```
+
+> [!TIP]
+> Two settings interact with the solver in ways worth knowing. `pc_grid_counts` of
+> `[n, n, 1]` puts every cutout of an overlap in one plane, which is fine for a tile with
+> neighbours on several faces but rank deficient for a tile with only one neighbour --
+> keep at least 2 on the thin axis. And `pc_edge_margin` given as a single triple trims
+> *both* ends of each axis; since a seam is one tile's high edge against the other's low
+> edge, a large symmetric margin can consume the whole overlap. Use the `[low, high]`
+> form for one-sided artifacts like scan flyback.
+
 <br>
 
 ### Solver

@@ -1,0 +1,323 @@
+from scipy import fft as scipy_fft
+import numpy as np
+
+from Rhapso.detection.difference_of_gaussian import DifferenceOfGaussian
+
+"""
+Phase Correlation measures the displacement between two equal-shaped 3D cutouts by FFT,
+refines the correlation peak to sub-voxel precision, and scores the match so weak or
+ambiguous correlations can be rejected before they become point correspondences.
+
+Shift convention: the returned shift is the lag m for which a[i + m] ~= b[i]. This falls
+out of the transform algebra -- IDFT(F_a * conj(F_b))[m] = sum_n a[n] b[n - m] -- so a
+feature at cutout-relative index i in b sits at index i + m in a. With a perfect starting
+layout the two cutouts already describe the same physical region and m is zero.
+
+Turning that into a correspondence: if the cutouts were taken at tile-local origins a_lo
+and b_lo, then b-local (b_lo + i) and a-local (a_lo + i + m) are the same physical point.
+"""
+
+
+class PhaseCorrelation:
+    def __init__(self, method="phase", window=True, peak_mode="centroid", centroid_radius=2,
+                 min_peak=0.0, min_peak_ratio=1.0, exclusion_radius=3, max_shift=None):
+        self.method = method
+        self.window = window
+        self.peak_mode = peak_mode
+        self.centroid_radius = int(centroid_radius)
+        self.min_peak = float(min_peak)
+        self.min_peak_ratio = float(min_peak_ratio)
+        self.exclusion_radius = int(exclusion_radius)
+        # max_shift is zyx, matching the array axes, or None for "no bound"
+        self.max_shift = None if max_shift is None else np.asarray(max_shift, dtype=np.int64)
+
+    # ------------------------------------------------------------------
+    # preprocessing
+    # ------------------------------------------------------------------
+    def hann_window(self, shape):
+        """
+        Separable N-D Hann window, to suppress the wrap-around edge energy that would
+        otherwise put a false ridge through lag zero.
+        """
+        w = np.ones(shape, dtype=np.float64)
+
+        for axis, n in enumerate(shape):
+            if n < 2:
+                continue
+
+            h = np.hanning(n)
+            w *= h.reshape([-1 if i == axis else 1 for i in range(len(shape))])
+
+        return w
+
+    def prepare(self, volume, apply_window):
+        """
+        Cast to float64, replace non-finite voxels, mean-subtract, optionally window.
+        """
+        v = np.asarray(volume, dtype=np.float64)
+        v = np.where(np.isfinite(v), v, 0.0)
+        v = v - v.mean()
+
+        if apply_window:
+            v = v * self.hann_window(v.shape)
+
+        return v
+
+    # ------------------------------------------------------------------
+    # correlation surfaces -- both return (surface, center_index) so that
+    # lag = peak_position - center_index regardless of method
+    # ------------------------------------------------------------------
+    def phase_surface(self, a, b):
+        """
+        Inverse FFT of the unit-magnitude cross-power spectrum, fftshifted so lag zero
+        sits at the array centre. Whitening the magnitude is what makes the peak a sharp
+        delta and makes the result insensitive to brightness differences between tiles.
+        """
+        fa = scipy_fft.fftn(a)
+        fb = scipy_fft.fftn(b)
+
+        cross = fa * np.conj(fb)
+        cross /= np.abs(cross) + 1e-12
+
+        surface = np.real(scipy_fft.ifftn(cross))
+        center = np.asarray([n // 2 for n in surface.shape], dtype=np.int64)
+
+        return scipy_fft.fftshift(surface), center
+
+    def ncc_surface(self, a, b, half):
+        """
+        Normalised cross-correlation over the true overlap at every lag in the +-half box.
+
+        One FFT gives the numerator for all lags at once; the per-lag means and variances
+        come from 3-D prefix sums, so each lag costs O(1) rather than re-summing the
+        overlap. Normalising over the actual overlap is what keeps the score comparable
+        between lags instead of rewarding whichever lag happens to compare fewer voxels.
+        """
+        shape = np.asarray(a.shape, dtype=np.int64)
+        half = np.minimum(np.asarray(half, dtype=np.int64), shape - 1)
+
+        pad = [int(s + h) for s, h in zip(shape, half)]
+        fa = scipy_fft.rfftn(a, pad)
+        fb = scipy_fft.rfftn(b[::-1, ::-1, ::-1], pad)
+        full = scipy_fft.irfftn(fa * fb, pad)
+
+        pa, paa = self.prefix_sums(a), self.prefix_sums(a * a)
+        pb, pbb = self.prefix_sums(b), self.prefix_sums(b * b)
+
+        dims = [int(2 * h + 1) for h in half]
+        surface = np.full(dims, -1.0, dtype=np.float64)
+
+        for iz, dz in enumerate(range(-int(half[0]), int(half[0]) + 1)):
+            az0, az1, bz0, bz1 = self.span(dz, int(shape[0]))
+            for iy, dy in enumerate(range(-int(half[1]), int(half[1]) + 1)):
+                ay0, ay1, by0, by1 = self.span(dy, int(shape[1]))
+                for ix, dx in enumerate(range(-int(half[2]), int(half[2]) + 1)):
+                    ax0, ax1, bx0, bx1 = self.span(dx, int(shape[2]))
+
+                    n = (az1 - az0) * (ay1 - ay0) * (ax1 - ax0)
+
+                    if n < 8:
+                        continue
+
+                    sa = self.box(pa, az0, az1, ay0, ay1, ax0, ax1)
+                    saa = self.box(paa, az0, az1, ay0, ay1, ax0, ax1)
+                    sb = self.box(pb, bz0, bz1, by0, by1, bx0, bx1)
+                    sbb = self.box(pbb, bz0, bz1, by0, by1, bx0, bx1)
+
+                    va = saa - sa * sa / n
+                    vb = sbb - sb * sb / n
+
+                    if va <= 0.0 or vb <= 0.0:
+                        continue
+
+                    # numerator index: lag m of sum_i a[i + m] b[i] lives at m + shape - 1
+                    sab = full[dz + int(shape[0]) - 1, dy + int(shape[1]) - 1, dx + int(shape[2]) - 1]
+                    surface[iz, iy, ix] = (sab - sa * sb / n) / np.sqrt(va * vb)
+
+        return surface, half.copy()
+
+    def prefix_sums(self, v):
+        """
+        Padded 3-D prefix sums, so p[i, j, k] is the sum of v[:i, :j, :k].
+        """
+        p = np.zeros([s + 1 for s in v.shape], dtype=np.float64)
+        p[1:, 1:, 1:] = v.cumsum(0).cumsum(1).cumsum(2)
+
+        return p
+
+    def box(self, p, z0, z1, y0, y1, x0, x1):
+        """
+        Sum over v[z0:z1, y0:y1, x0:x1] from prefix sums, in constant time.
+        """
+        return (
+            p[z1, y1, x1]
+            - p[z0, y1, x1] - p[z1, y0, x1] - p[z1, y1, x0]
+            + p[z0, y0, x1] + p[z0, y1, x0] + p[z1, y0, x0]
+            - p[z0, y0, x0]
+        )
+
+    def span(self, d, n):
+        """
+        Overlap extents in a and in b for lag d, i.e. the index pair matching a[i + d]
+        with b[i].
+        """
+        if d >= 0:
+            return d, n, 0, n - d
+
+        return 0, n + d, -d, n
+
+    # ------------------------------------------------------------------
+    # peak handling
+    # ------------------------------------------------------------------
+    def peak_ratio(self, surface, peak_index, peak_value):
+        """
+        Peak height over the height of the best competing peak outside an exclusion ball.
+
+        This is the "more than one strong correlation" test: a genuine match has one
+        dominant peak, while a periodic or featureless overlap produces several of
+        comparable height and should be thrown away rather than picked between.
+        """
+        masked = surface.copy()
+
+        lo = [max(0, int(p) - self.exclusion_radius) for p in peak_index]
+        hi = [min(int(s), int(p) + self.exclusion_radius + 1)
+              for p, s in zip(peak_index, surface.shape)]
+        masked[lo[0]:hi[0], lo[1]:hi[1], lo[2]:hi[2]] = -np.inf
+
+        runner_up = float(np.max(masked)) if np.any(np.isfinite(masked)) else 0.0
+
+        if runner_up <= 0.0:
+            return np.inf
+
+        return float(peak_value) / runner_up
+
+    def centroid_offset(self, surface, peak_index):
+        """
+        Intensity-weighted centroid in a window around the peak, as a sub-voxel offset.
+
+        Weights are the surface minus the window floor so that only the peak's own mass
+        contributes; a plain weighted mean over signed correlation values would be pulled
+        around by negative lobes.
+        """
+        r = self.centroid_radius
+        lo = [max(0, int(p) - r) for p in peak_index]
+        hi = [min(int(s), int(p) + r + 1) for p, s in zip(peak_index, surface.shape)]
+
+        window = surface[lo[0]:hi[0], lo[1]:hi[1], lo[2]:hi[2]]
+        weights = window - window.min()
+        total = float(weights.sum())
+
+        if total <= 0.0:
+            return np.zeros(3, dtype=np.float64)
+
+        grids = np.meshgrid(
+            *[np.arange(l, h, dtype=np.float64) for l, h in zip(lo, hi)],
+            indexing="ij",
+        )
+        centroid = np.asarray([float((g * weights).sum() / total) for g in grids])
+
+        return centroid - np.asarray(peak_index, dtype=np.float64)
+
+    def quadratic_offset(self, surface, peak_index):
+        """
+        Newton step on the local quadratic, reusing the detection stage's refiner.
+
+        DifferenceOfGaussian.refine_peaks already does the second-order central-difference
+        gradient and Hessian, the negative-definite check that the point really is a
+        maximum, the condition-number cap and the boundary rejection. threshold is set to
+        -inf here because the accept/reject decision belongs to the quality gate below,
+        not to the refiner.
+        """
+        refiner = DifferenceOfGaussian(0.0, 1.0, 1.0, -np.inf, 0, np.eye(4))
+        positions, _scores = refiner.refine_peaks(
+            [np.asarray(peak_index, dtype=np.int64)], surface
+        )
+
+        if len(positions) == 0:
+            return None
+
+        return np.asarray(positions[0], dtype=np.float64) - np.asarray(
+            peak_index, dtype=np.float64
+        )
+
+    # ------------------------------------------------------------------
+    def correlate(self, volume_a, volume_b):
+        """
+        Measure the shift between two equal-shaped cutouts.
+
+        Returns (shift_zyx, quality) with shift the lag m for which a[i + m] ~= b[i].
+        shift is None when the match is rejected, and quality always carries the numbers
+        so a caller can log why.
+        """
+        a = np.asarray(volume_a)
+        b = np.asarray(volume_b)
+
+        if a.shape != b.shape:
+            raise ValueError(f"cutouts must have the same shape, got {a.shape} and {b.shape}")
+
+        if a.ndim != 3:
+            raise ValueError(f"expected 3D cutouts, got {a.ndim} dimensions")
+
+        quality = {"method": self.method, "peak": 0.0, "peak_ratio": 0.0, "reason": None}
+
+        if a.std() <= 0.0 or b.std() <= 0.0:
+            quality["reason"] = "flat cutout"
+            return None, quality
+
+        if self.method == "phase":
+            # windowing is a phase-correlation device; it would bias the NCC
+            # normalisation, so it is deliberately not applied there
+            surface, center = self.phase_surface(
+                self.prepare(a, self.window), self.prepare(b, self.window)
+            )
+        elif self.method == "ncc":
+            half = (
+                np.asarray(a.shape, dtype=np.int64) // 4
+                if self.max_shift is None
+                else self.max_shift
+            )
+            surface, center = self.ncc_surface(
+                self.prepare(a, False), self.prepare(b, False), half
+            )
+        else:
+            raise ValueError(f"unknown method {self.method!r}, expected 'phase' or 'ncc'")
+
+        peak_index = np.unravel_index(int(np.argmax(surface)), surface.shape)
+        peak_value = float(surface[peak_index])
+
+        quality["peak"] = peak_value
+        quality["peak_ratio"] = self.peak_ratio(surface, peak_index, peak_value)
+
+        if peak_value < self.min_peak:
+            quality["reason"] = "peak below min_peak"
+            return None, quality
+
+        if quality["peak_ratio"] < self.min_peak_ratio:
+            quality["reason"] = "ambiguous peak, ratio below min_peak_ratio"
+            return None, quality
+
+        if self.peak_mode == "absolute":
+            offset = np.zeros(3, dtype=np.float64)
+        elif self.peak_mode == "centroid":
+            offset = self.centroid_offset(surface, peak_index)
+        elif self.peak_mode == "quadratic":
+            offset = self.quadratic_offset(surface, peak_index)
+
+            if offset is None:
+                quality["reason"] = "quadratic refinement rejected the peak"
+                return None, quality
+        else:
+            raise ValueError(
+                f"unknown peak_mode {self.peak_mode!r}, expected "
+                "'absolute', 'centroid' or 'quadratic'"
+            )
+
+        shift = np.asarray(peak_index, dtype=np.float64) + offset - center
+
+        if self.max_shift is not None and np.any(np.abs(shift) > self.max_shift):
+            quality["reason"] = "shift exceeds max_shift"
+            return None, quality
+
+        quality["shift"] = shift.tolist()
+
+        return shift, quality

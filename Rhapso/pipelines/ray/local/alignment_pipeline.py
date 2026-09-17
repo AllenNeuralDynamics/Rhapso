@@ -1,5 +1,6 @@
 from Rhapso.pipelines.ray.interest_point_detection import InterestPointDetection
 from Rhapso.pipelines.ray.interest_point_matching import InterestPointMatching
+from Rhapso.pipelines.ray.phase_correlation_matching import PhaseCorrelationMatching
 from Rhapso.pipelines.ray.solver import Solver
 from Rhapso.pipelines.ray.split_dataset import SplitDataset
 from Rhapso.evaluation.matching_metrics import MatchingMetrics
@@ -198,11 +199,51 @@ metrics_split_affine = MatchingMetrics(
     solver_history_path=config["solver_history_path_split_affine"],
 )
 
+# PHASE CORRELATION MATCHING
+# An alternative to interest point detection + matching for data with no localisable
+# features. It measures a displacement per overlap by FFT and writes the results as
+# ordinary correspondences, so the solver stages below are unchanged. Enable it with
+# use_phase_correlation: true in the param file.
+phase_correlation_matching = PhaseCorrelationMatching(
+    xml_input_path=config["xml_file_path_matching_rigid"],
+    n5_output_path=config["n5_matching_output_path"],
+    input_type=config["file_type"],
+    image_file_prefix=config["image_file_prefix"],
+    match_type=config["match_type_rigid"],
+    label=config.get("phase_correlation_label", "phasecorr"),
+    method=config.get("pc_method", "phase"),
+    window=config.get("pc_window", True),
+    channel_mode=config.get("pc_channel_mode", "single"),
+    channel=config.get("pc_channel", 0),
+    cutout_mode=config.get("pc_cutout_mode", "grid"),
+    cutout_size=config.get("pc_cutout_size", [128, 128, 64]),
+    grid_counts=config.get("pc_grid_counts", [3, 3, 2]),
+    max_cutout=config.get("pc_max_cutout", [512, 512, 256]),
+    edge_margin=config.get("pc_edge_margin", [0, 0, 0]),
+    peak_mode=config.get("pc_peak_mode", "centroid"),
+    centroid_radius=config.get("pc_centroid_radius", 2),
+    min_peak=config.get("pc_min_peak", 0.15),
+    min_peak_ratio=config.get("pc_min_peak_ratio", 1.25),
+    exclusion_radius=config.get("pc_exclusion_radius", 3),
+    max_shift=config.get("pc_max_shift", [64, 64, 32]),
+    dsxy=config.get("pc_dsxy", 1),
+    dsz=config.get("pc_dsz", 1),
+    min_matches_per_pair=config.get("pc_min_matches_per_pair", 1),
+    qc_csv_path=config.get("pc_qc_csv_path"),
+)
+
 # Pipeline Entry
 print("-----STARTING ALIGNMENT PIPELINE------")
-interest_point_detection.run()
+if config.get("use_phase_correlation", False):
+    print("-----STARTING PHASE CORRELATION-----")
+    phase_correlation_matching.run()
+else:
+    interest_point_detection.run()
+
 print("-----STARTING RIGID-----")
-interest_point_matching_rigid.run()
+
+if not config.get("use_phase_correlation", False):
+    interest_point_matching_rigid.run()
 solver_rigid.run()
 metrics_rigid.run()
 print("-----STARTING AFFINE-----")

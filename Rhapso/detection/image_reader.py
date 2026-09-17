@@ -73,6 +73,44 @@ class ImageReader:
         
         return data
 
+    def open_zarr_array(self, file_path):
+        """
+        Open a Zarr array, trying v3 then v2 stores and credentialed then anonymous access.
+
+        Extracted so other stages can reuse the same fallback chain instead of
+        reimplementing it -- see Rhapso/matching/tile_volume_reader.py.
+        """
+        full_path = str(file_path).rstrip("/")
+        root_path = full_path.replace("s3://", "", 1)
+
+        def open_zarr(anon):
+            # Zarr v3 path
+            if hasattr(zarr.storage, "FsspecStore"):
+                store = zarr.storage.FsspecStore.from_url(
+                    full_path,
+                    storage_options={"anon": anon},
+                    read_only=True,
+                )
+                return zarr.open(store, mode="r")
+
+            # Zarr v2 path
+            s3 = s3fs.S3FileSystem(anon=anon)
+            store = s3fs.S3Map(root=root_path, s3=s3, check=False)
+            return zarr.open(store, mode="r")
+
+        try:
+            return open_zarr(anon=False)
+        except Exception:
+            return open_zarr(anon=True)
+
+    def open_tiff_stack(self, file_path):
+        """
+        Open a TIFF as a dask stack. Extracted alongside open_zarr_array for reuse.
+        """
+        img = CustomBioImage(file_path, reader=bioio_tifffile.Reader)
+
+        return img.get_dask_stack()
+
     def fetch_image_data(self, record, dsxy, dsz):
         """
         Loads image chunk, downsamples it, and sub_chunks based on predefined intervals.
@@ -82,36 +120,13 @@ class ImageReader:
         interval_key = record['interval_key']
         offset = record['offset']
         lower_bound = record['lb']
-        
+
         # Create image pathways using Dask
         if self.file_type == "tiff":
-            img = CustomBioImage(file_path, reader=bioio_tifffile.Reader)
-            dask_array = img.get_dask_stack()[0, 0, 0, :, :, :]
+            dask_array = self.open_tiff_stack(file_path)[0, 0, 0, :, :, :]
 
         elif self.file_type == "zarr":
-            full_path = str(file_path).rstrip("/")
-            root_path = full_path.replace("s3://", "", 1)
-
-            def open_zarr(anon):
-                # Zarr v3 path
-                if hasattr(zarr.storage, "FsspecStore"):
-                    store = zarr.storage.FsspecStore.from_url(
-                        full_path,
-                        storage_options={"anon": anon},
-                        read_only=True,
-                    )
-                    return zarr.open(store, mode="r")
-
-                # Zarr v2 path
-                s3 = s3fs.S3FileSystem(anon=anon)
-                store = s3fs.S3Map(root=root_path, s3=s3, check=False)
-                return zarr.open(store, mode="r")
-
-            try:
-                zarr_array = open_zarr(anon=False)
-            except Exception:
-                zarr_array = open_zarr(anon=True)
-
+            zarr_array = self.open_zarr_array(file_path)
             dask_array = da.from_zarr(zarr_array)[0, 0, :, :, :]
 
         # Transpose from zyx to xyz
