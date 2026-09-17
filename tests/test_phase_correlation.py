@@ -118,41 +118,41 @@ class TestPhaseCorrelation(unittest.TestCase):
         self.assertEqual(quality["reason"], "peak below min_peak")
 
     @staticmethod
-    def periodic_pair(period=8.0, shape=36, noise=0.05, seed=5):
+    def doubled_pair(offset=6, noise=0.02, seed=5):
         """
-        Two cutouts of a pattern repeating every `period` voxels, each with its own noise.
+        A pair with two equally good alignments, both well inside the search window.
 
-        The independent noise matters. With a and b bit-identical the cross-power spectrum
-        is all ones and phase correlation returns a perfect delta whatever the content, so
-        an ambiguity test built that way would pass vacuously.
+        b contains the texture twice, once aligned with a and once displaced by
+        `offset`, so the correlation surface has two comparable interior peaks. A
+        perfectly periodic pattern would also be ambiguous, but every lag ties and
+        argmax then lands on the lowest one -- which trips the boundary check instead of
+        the ratio gate, testing the wrong thing.
         """
-        grid = np.arange(shape + 12)
-        pattern = np.sin(2 * np.pi * grid / period)
-        volume = (
-            pattern[:, None, None] * pattern[None, :, None] * pattern[None, None, :]
-        )
-        core = volume[6:6 + shape, 6:6 + shape, 6:6 + shape]
-
-        rng = np.random.default_rng(seed)
+        volume = TestPhaseCorrelation.textured_volume(seed=seed)
+        a, shifted = TestPhaseCorrelation.shifted_pair(volume, (0, 0, offset))
+        rng = np.random.default_rng(seed + 1)
 
         return (
-            core + rng.normal(scale=noise, size=core.shape),
-            core + rng.normal(scale=noise, size=core.shape),
+            a + rng.normal(scale=noise, size=a.shape),
+            a + shifted + rng.normal(scale=noise, size=a.shape),
         )
 
-    def test_quality_gate_rejects_ambiguous_periodic_pattern(self):
-        a, b = self.periodic_pair()
+    def test_quality_gate_rejects_ambiguous_peaks(self):
+        a, b = self.doubled_pair(offset=6)
 
-        # NCC scores this pair ~0.98, so min_peak passes and only the ratio can reject it
-        pc = PhaseCorrelation(method="ncc", peak_mode="absolute", min_peak=0.5,
+        pc = PhaseCorrelation(method="ncc", peak_mode="absolute", min_peak=0.3,
                               min_peak_ratio=1.5, exclusion_radius=3,
-                              max_shift=(12, 12, 12))
+                              max_shift=(14, 14, 14))
         shift, quality = pc.correlate(a, b)
 
-        self.assertIsNone(shift)
+        self.assertIsNone(shift, f"two equal alignments must not be picked between: {quality}")
         self.assertEqual(quality["reason"], "ambiguous peak, ratio below min_peak_ratio")
         self.assertGreater(
-            quality["peak"], 0.5, "the ratio gate, not min_peak, must do the rejecting"
+            quality["peak"], 0.3, "the ratio gate, not min_peak, must do the rejecting"
+        )
+        self.assertGreaterEqual(
+            quality["edge_distance"], 1,
+            "and not the boundary check either -- both peaks are interior",
         )
 
     def test_quality_gate_accepts_unambiguous_texture(self):
@@ -171,6 +171,56 @@ class TestPhaseCorrelation(unittest.TestCase):
         self.assertIsNotNone(shift, f"gate rejected a good match: {quality}")
         np.testing.assert_array_equal(np.rint(shift).astype(int), np.array([3, -1, 2]))
         self.assertGreater(quality["peak_ratio"], 1.5)
+
+    def test_peak_on_the_search_bound_is_rejected(self):
+        """
+        The failure that otherwise passes silently.
+
+        If max_shift is smaller than the real displacement, the ncc surface is cut off
+        before the true peak. What is left is a broad shoulder whose maximum sits on the
+        boundary face and still scores high, so min_peak passes and a boundary lag gets
+        returned as though it were a measurement. That is exactly how a first run of the
+        PS-OCT pipeline reported an 883 px stride for a true 931: the search allowed
+        +-25 and the correction needed was +31.
+        """
+        volume = self.textured_volume()
+        a, b = self.shifted_pair(volume, (0, 9, 0))
+
+        pc = PhaseCorrelation(method="ncc", peak_mode="absolute", min_peak=0.1,
+                              max_shift=(4, 4, 4))
+        shift, quality = pc.correlate(a, b)
+
+        self.assertIsNone(shift, f"a clipped peak must not be reported: {quality}")
+        self.assertIn("edge of the search window", quality["reason"])
+        self.assertIn("increase max_shift", quality["reason"])
+        self.assertEqual(quality["edge_distance"], 0)
+        # the point being that the peak value alone looks perfectly healthy
+        self.assertGreater(quality["peak"], 0.1)
+
+    def test_interior_peak_reports_its_margin(self):
+        """The same measurement, with room to breathe, is accepted and reports slack."""
+        volume = self.textured_volume()
+        a, b = self.shifted_pair(volume, (0, 9, 0))
+
+        pc = PhaseCorrelation(method="ncc", peak_mode="absolute", min_peak=0.1,
+                              max_shift=(14, 14, 14))
+        shift, quality = pc.correlate(a, b)
+
+        self.assertIsNotNone(shift, f"{quality}")
+        np.testing.assert_array_equal(np.rint(shift).astype(int), np.array([0, 9, 0]))
+        self.assertGreaterEqual(quality["edge_distance"], 1)
+
+    def test_boundary_tolerance_can_demand_more_slack(self):
+        volume = self.textured_volume()
+        a, b = self.shifted_pair(volume, (0, 9, 0))
+
+        # the peak is 1 voxel clear of the bound; asking for 3 must reject it
+        strict = PhaseCorrelation(method="ncc", peak_mode="absolute", min_peak=0.1,
+                                  max_shift=(10, 10, 10), boundary_tolerance=3)
+        shift, quality = strict.correlate(a, b)
+
+        self.assertIsNone(shift)
+        self.assertIn("edge of the search window", quality["reason"])
 
     def test_flat_cutout_is_rejected(self):
         a = np.zeros((16, 16, 16))

@@ -21,7 +21,7 @@ and b_lo, then b-local (b_lo + i) and a-local (a_lo + i + m) are the same physic
 class PhaseCorrelation:
     def __init__(self, method="phase", window=True, peak_mode="centroid", centroid_radius=2,
                  min_peak=0.0, min_peak_ratio=1.0, exclusion_radius=3, max_shift=None,
-                 log_transform=False):
+                 log_transform=False, boundary_tolerance=1):
         self.method = method
         self.log_transform = bool(log_transform)
         self.window = window
@@ -30,6 +30,7 @@ class PhaseCorrelation:
         self.min_peak = float(min_peak)
         self.min_peak_ratio = float(min_peak_ratio)
         self.exclusion_radius = int(exclusion_radius)
+        self.boundary_tolerance = int(boundary_tolerance)
         # max_shift is zyx, matching the array axes, or None for "no bound"
         self.max_shift = None if max_shift is None else np.asarray(max_shift, dtype=np.int64)
 
@@ -267,7 +268,8 @@ class PhaseCorrelation:
         if a.ndim != 3:
             raise ValueError(f"expected 3D cutouts, got {a.ndim} dimensions")
 
-        quality = {"method": self.method, "peak": 0.0, "peak_ratio": 0.0, "reason": None}
+        quality = {"method": self.method, "peak": 0.0, "peak_ratio": 0.0,
+                   "edge_distance": -1, "reason": None}
 
         if a.std() <= 0.0 or b.std() <= 0.0:
             quality["reason"] = "flat cutout"
@@ -297,8 +299,28 @@ class PhaseCorrelation:
         quality["peak"] = peak_value
         quality["peak_ratio"] = self.peak_ratio(surface, peak_index, peak_value)
 
+        # How far the peak sits from the edge of the searched region. For the ncc
+        # method that region IS the max_shift box, so a peak on its face means the true
+        # displacement is probably outside the search and the reported value is just
+        # wherever the surface got cut off.
+        quality["edge_distance"] = int(
+            min(min(int(p), int(s) - 1 - int(p))
+                for p, s in zip(peak_index, surface.shape))
+        )
+
         if peak_value < self.min_peak:
             quality["reason"] = "peak below min_peak"
+            return None, quality
+
+        # Checked after min_peak so that noise is called noise rather than blamed on the
+        # window. This is the failure that otherwise passes silently: a broad ncc peak
+        # clipped by the search bound still scores high, so min_peak lets a boundary lag
+        # through as if it were a measurement.
+        if quality["edge_distance"] < self.boundary_tolerance:
+            quality["reason"] = (
+                "peak on the edge of the search window; the true shift is probably "
+                "outside it -- increase max_shift"
+            )
             return None, quality
 
         if quality["peak_ratio"] < self.min_peak_ratio:

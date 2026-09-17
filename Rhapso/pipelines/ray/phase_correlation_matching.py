@@ -283,6 +283,7 @@ class PhaseCorrelationMatching:
                 "center_b": box["center_b"].tolist(),
                 "peak": float(quality.get("peak", 0.0)),
                 "peak_ratio": float(quality.get("peak_ratio", 0.0)),
+                "edge_distance": int(quality.get("edge_distance", -1)),
                 "reason": quality.get("reason"),
                 "shift": None,
             }
@@ -370,6 +371,29 @@ class PhaseCorrelationMatching:
             f"{len(points_by_view)} view(s)"
         )
 
+        rejected = defaultdict(int)
+
+        for row in qc_rows:
+            if row["shift"] is None and row["reason"]:
+                rejected[row["reason"]] += 1
+
+        for reason, count in sorted(rejected.items(), key=lambda kv: -kv[1]):
+            print(f"  rejected {count:>5}: {reason}")
+
+        # Worth shouting about: a search window too small for the layout error is the
+        # one failure that would otherwise look like a successful solve on wrong data.
+        on_bound = sum(count for reason, count in rejected.items()
+                       if "edge of the search window" in reason)
+
+        if on_bound and on_bound >= 0.25 * max(len(qc_rows), 1):
+            print(
+                f"\nWARNING: {on_bound} of {len(qc_rows)} cutouts peaked on the edge of "
+                "the search window.\n"
+                "         max_shift is too small for this layout error, so the true "
+                "displacement is\n"
+                "         outside the searched box. Increase max_shift and re-run."
+            )
+
         if not all_results:
             print(
                 "No correspondences survived the quality gate. Loosen min_peak / "
@@ -445,7 +469,8 @@ class PhaseCorrelationMatching:
             writer = csv.writer(handle)
             writer.writerow(
                 ["TileA", "TileB", "ShiftX", "ShiftY", "ShiftZ", "Correlation",
-                 "PeakRatio", "CenterX", "CenterY", "CenterZ", "Accepted", "Reason"]
+                 "PeakRatio", "EdgeDistance", "CenterX", "CenterY", "CenterZ",
+                 "Accepted", "Reason"]
             )
 
             for row in qc_rows:
@@ -454,7 +479,7 @@ class PhaseCorrelationMatching:
                     [
                         row["view_a"], row["view_b"],
                         shift[0], shift[1], shift[2],
-                        row["peak"], row["peak_ratio"],
+                        row["peak"], row["peak_ratio"], row["edge_distance"],
                         row["center_a"][0], row["center_a"][1], row["center_a"][2],
                         row["shift"] is not None,
                         row["reason"] or "",
