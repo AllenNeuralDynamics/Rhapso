@@ -20,8 +20,10 @@ and b_lo, then b-local (b_lo + i) and a-local (a_lo + i + m) are the same physic
 
 class PhaseCorrelation:
     def __init__(self, method="phase", window=True, peak_mode="centroid", centroid_radius=2,
-                 min_peak=0.0, min_peak_ratio=1.0, exclusion_radius=3, max_shift=None):
+                 min_peak=0.0, min_peak_ratio=1.0, exclusion_radius=3, max_shift=None,
+                 log_transform=False):
         self.method = method
+        self.log_transform = bool(log_transform)
         self.window = window
         self.peak_mode = peak_mode
         self.centroid_radius = int(centroid_radius)
@@ -52,10 +54,17 @@ class PhaseCorrelation:
 
     def prepare(self, volume, apply_window):
         """
-        Cast to float64, replace non-finite voxels, mean-subtract, optionally window.
+        Cast to float64, replace non-finite voxels, optionally log-compress,
+        mean-subtract, optionally window.
         """
         v = np.asarray(volume, dtype=np.float64)
         v = np.where(np.isfinite(v), v, 0.0)
+
+        if self.log_transform:
+            # compresses a heavy-tailed magnitude so a few bright voxels stop dominating
+            # the correlation; PS-OCT amplitude spans ~3 decades with a 0.08 median
+            v = np.log1p(np.maximum(v, 0.0))
+
         v = v - v.mean()
 
         if apply_window:

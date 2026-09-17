@@ -42,7 +42,8 @@ class PhaseCorrelationMatching:
                  max_cutout=(512, 512, 256), edge_margin=(0, 0, 0),
                  peak_mode="centroid", centroid_radius=2, min_peak=0.15,
                  min_peak_ratio=1.25, exclusion_radius=3, max_shift=(64, 64, 32),
-                 dsxy=1, dsz=1, min_matches_per_pair=1, qc_csv_path=None):
+                 dsxy=1, dsz=1, min_matches_per_pair=1, qc_csv_path=None,
+                 source_axes="tczyx", log_transform=False, storage_options=None):
         self.xml_input_path = xml_input_path
         self.n5_output_path = n5_output_path
         self.input_type = input_type
@@ -68,6 +69,9 @@ class PhaseCorrelationMatching:
         self.dsz = int(dsz)
         self.min_matches_per_pair = int(min_matches_per_pair)
         self.qc_csv_path = qc_csv_path
+        self.source_axes = source_axes
+        self.log_transform = log_transform
+        self.storage_options = storage_options
 
     # ------------------------------------------------------------------
     def compose_matrix(self, view_registrations, view):
@@ -147,6 +151,9 @@ class PhaseCorrelationMatching:
             "dsz": self.dsz,
             "input_type": self.input_type,
             "image_file_prefix": self.image_file_prefix,
+            "source_axes": self.source_axes,
+            "log_transform": self.log_transform,
+            "storage_options": self.storage_options,
         }
 
         @ray.remote
@@ -216,6 +223,8 @@ class PhaseCorrelationMatching:
                 channel=settings["channel"],
                 dsxy=settings["dsxy"],
                 dsz=settings["dsz"],
+                source_axes=settings.get("source_axes", "tczyx"),
+                storage_options=settings.get("storage_options"),
             )
 
         # open each tile once and reuse the lazy stack across all of its cutouts
@@ -230,6 +239,7 @@ class PhaseCorrelationMatching:
             min_peak=settings["min_peak"],
             min_peak_ratio=settings["min_peak_ratio"],
             exclusion_radius=settings["exclusion_radius"],
+            log_transform=settings.get("log_transform", False),
             # max_shift is configured in xyz full-res but the correlation works in
             # downsampled zyx, so convert
             max_shift=np.maximum(

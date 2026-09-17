@@ -218,3 +218,40 @@ class TestPhaseCorrelation(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestLogTransform(unittest.TestCase):
+    """
+    log1p compression before correlating, matching what register_seams does on PS-OCT
+    amplitude (~3 decades of range with a 0.08 median).
+
+    These tests check the two things that are actually demonstrable -- that the option
+    compresses the range and that it does not break shift recovery. They deliberately do
+    NOT assert that it improves the peak: on synthetic heavy-tailed data it makes no
+    measurable difference either way, and against non-corresponding bright specks both
+    variants fail. It is kept because it is the transform register_seams was tuned with,
+    not because a synthetic benefit could be shown.
+    """
+
+    def test_log_transform_compresses_the_range(self):
+        # lognormal, to mimic the ~3 decades real amplitude spans
+        volume = np.random.default_rng(4).lognormal(sigma=2.0, size=(16, 16, 16))
+
+        plain = PhaseCorrelation(log_transform=False).prepare(volume, False)
+        logged = PhaseCorrelation(log_transform=True).prepare(volume, False)
+
+        self.assertGreater(np.ptp(plain) / np.ptp(logged), 20.0)
+
+    def test_log_transform_still_recovers_the_shift(self):
+        amplitude = np.exp(3.0 * TestPhaseCorrelation.textured_volume(seed=4))
+        a, b = TestPhaseCorrelation.shifted_pair(amplitude, (2, -1, 1))
+
+        for method in ("phase", "ncc"):
+            pc = PhaseCorrelation(method=method, peak_mode="absolute",
+                                  max_shift=(8, 8, 8), log_transform=True)
+            shift, quality = pc.correlate(a, b)
+
+            self.assertIsNotNone(shift, f"{method}: {quality}")
+            np.testing.assert_array_equal(
+                np.rint(shift).astype(int), np.array([2, -1, 1])
+            )

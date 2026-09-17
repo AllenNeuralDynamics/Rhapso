@@ -20,15 +20,20 @@ hard requirement of this module even when reading Zarr.
 """
 
 
+CANONICAL_AXES = "tczyx"
+
+
 class TileVolumeReader:
     def __init__(self, file_type, channel_mode="single", channel=0, dsxy=1, dsz=1,
-                 timepoint_index=0):
+                 timepoint_index=0, source_axes="tczyx", storage_options=None):
         self.file_type = file_type
         self.channel_mode = channel_mode
         self.channel = int(channel)
         self.dsxy = int(dsxy)
         self.dsz = int(dsz)
         self.timepoint_index = int(timepoint_index)
+        self.source_axes = str(source_axes).lower()
+        self.storage_options = storage_options
         self._image_reader = None
 
     @property
@@ -42,16 +47,90 @@ class TileVolumeReader:
 
     def open_stack(self, file_path):
         """
-        Open a tile as a dask array with axes (t, c, z, y, x).
+        Open a tile as a dask array, in whatever axis order it is stored in.
         """
         if self.file_type == "zarr":
-            return da.from_zarr(self.image_reader.open_zarr_array(file_path))
+            array = self.image_reader.open_zarr_array(
+                file_path, storage_options=self.storage_options
+            )
+
+            if self.source_axes == "auto":
+                self.source_axes = self.axes_from_metadata(array)
+
+            return da.from_zarr(array)
 
         if self.file_type == "tiff":
             # bioio hands back (i, t, c, z, y, x); drop the scene axis
             return self.image_reader.open_tiff_stack(file_path)[0]
 
         raise ValueError(f"Unsupported file_type: {self.file_type}")
+
+    def axes_from_metadata(self, array):
+        """
+        Read the axis order off the array's own dimension_names.
+
+        Lets the data describe itself rather than being configured twice: a virtual
+        OME-Zarr wrapper writes dimension_names, and this picks them up. Names are
+        mapped onto tczyx, so "channel" becomes "c" and anything unrecognised is an
+        error rather than a silent mis-order.
+        """
+        names = getattr(getattr(array, "metadata", None), "dimension_names", None)
+
+        if not names:
+            raise ValueError(
+                "source_axes='auto' needs dimension_names in the array metadata; "
+                "name the order explicitly instead"
+            )
+
+        aliases = {"t": "t", "time": "t", "c": "c", "channel": "c", "ch": "c",
+                   "z": "z", "y": "y", "x": "x"}
+        axes = ""
+
+        for name in names:
+            key = str(name).strip().lower()
+
+            if key not in aliases:
+                raise ValueError(
+                    f"dimension name {name!r} is not one of {sorted(aliases)}; "
+                    "name source_axes explicitly"
+                )
+
+            axes += aliases[key]
+
+        return axes
+
+    def canonical_stack(self, raw):
+        """
+        Reorder an array of arbitrary axis order into (t, c, z, y, x).
+
+        OME-Zarr is (t, c, z, y, x), but plenty of real arrays are not: the PS-OCT
+        orientation tiles are (z, x, y, channel), with the channel axis last and no
+        timepoint at all. Rather than rewrite terabytes to satisfy the convention, name
+        the source order and transpose -- lazily, so it costs nothing until a box is
+        read. Missing axes are inserted with length 1.
+        """
+        axes = self.source_axes
+
+        if len(axes) != raw.ndim:
+            raise ValueError(
+                f"source_axes {axes!r} describes {len(axes)} axes but the array has "
+                f"{raw.ndim}"
+            )
+
+        if len(set(axes)) != len(axes) or not set(axes) <= set(CANONICAL_AXES):
+            raise ValueError(
+                f"source_axes {axes!r} must be distinct letters drawn from "
+                f"{CANONICAL_AXES!r}"
+            )
+
+        array = raw
+
+        for axis in CANONICAL_AXES:
+            if axis not in axes:
+                array = array[None]
+                axes = axis + axes
+
+        return array.transpose([axes.index(axis) for axis in CANONICAL_AXES])
 
     def reduce_channels(self, stack):
         """
@@ -96,7 +175,9 @@ class TileVolumeReader:
         points in a different space from the DoG points and the solver would silently fit
         the wrong thing.
         """
-        reduced = self.reduce_channels(self.open_stack(file_path))
+        reduced = self.reduce_channels(
+            self.canonical_stack(self.open_stack(file_path))
+        )
         reduced = reduced.astype(np.float32).transpose()
 
         return self.image_reader.interface_downsampling(reduced, self.dsxy, self.dsz)

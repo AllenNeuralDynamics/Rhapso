@@ -115,3 +115,60 @@ class TestTileVolumeReader(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestCanonicalStack(unittest.TestCase):
+    """
+    Axis reordering. The PS-OCT tiles are (z, x, y, channel) with no timepoint, so the
+    reader has to be told the source order rather than assuming OME's (t, c, z, y, x).
+    """
+
+    def test_default_order_is_a_no_op(self):
+        raw = da.from_array(np.zeros((1, 2, 5, 6, 7)), chunks=-1)
+        reader = TileVolumeReader("zarr")
+
+        self.assertEqual(reader.canonical_stack(raw).shape, (1, 2, 5, 6, 7))
+
+    def test_psoct_order_is_reordered_and_padded(self):
+        # (z, x, y, channel) -> (t, c, z, y, x)
+        raw = da.from_array(np.zeros((191, 100, 120, 2)), chunks=-1)
+        reader = TileVolumeReader("zarr", source_axes="zxyc")
+
+        self.assertEqual(reader.canonical_stack(raw).shape, (1, 2, 191, 120, 100))
+
+    def test_reordering_preserves_values(self):
+        rng = np.random.default_rng(0)
+        volume = rng.normal(size=(4, 5, 6, 2))          # z, x, y, c
+        raw = da.from_array(volume, chunks=-1)
+
+        canonical = np.asarray(
+            TileVolumeReader("zarr", source_axes="zxyc").canonical_stack(raw)
+        )
+
+        # canonical[0, c, z, y, x] must equal volume[z, x, y, c]
+        for c in (0, 1):
+            for z in range(4):
+                np.testing.assert_allclose(canonical[0, c, z], volume[z, :, :, c].T)
+
+    def test_psoct_reduction_gives_zyx_magnitude(self):
+        real = np.full((3, 4, 5), 3.0)
+        imag = np.full((3, 4, 5), 4.0)
+        raw = da.from_array(np.stack([real, imag], axis=-1), chunks=-1)   # z, x, y, c
+
+        reader = TileVolumeReader("zarr", source_axes="zxyc", channel_mode="magnitude")
+        result = np.asarray(reader.reduce_channels(reader.canonical_stack(raw)))
+
+        self.assertEqual(result.shape, (3, 5, 4))          # z, y, x
+        np.testing.assert_allclose(result, 5.0, rtol=1e-6)
+
+    def test_wrong_length_and_bad_letters_raise(self):
+        raw = da.from_array(np.zeros((4, 4, 4, 4)), chunks=-1)
+
+        with self.assertRaisesRegex(ValueError, "describes 3 axes"):
+            TileVolumeReader("zarr", source_axes="zyx").canonical_stack(raw)
+
+        with self.assertRaisesRegex(ValueError, "distinct letters"):
+            TileVolumeReader("zarr", source_axes="zzyx").canonical_stack(raw)
+
+        with self.assertRaisesRegex(ValueError, "distinct letters"):
+            TileVolumeReader("zarr", source_axes="zyxq").canonical_stack(raw)
