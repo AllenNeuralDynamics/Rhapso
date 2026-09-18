@@ -3,7 +3,7 @@ import unittest
 import dask.array as da
 import numpy as np
 
-from Rhapso.matching.tile_volume_reader import TileVolumeReader
+from Rhapso.matching.tile_volume_reader import TileVolumeReader, is_retriable
 
 """
 Tests for channel reduction.
@@ -172,3 +172,121 @@ class TestCanonicalStack(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, "distinct letters"):
             TileVolumeReader("zarr", source_axes="zyxq").canonical_stack(raw)
+
+
+class TestPerArrayAxes(unittest.TestCase):
+    """
+    One reader serves both tiles of a pair, and a mosaic need not be homogeneous.
+    """
+
+    class FakeZarr:
+        def __init__(self, array, names):
+            self._array = array
+            self.metadata = type("M", (), {"dimension_names": names})()
+            self.shape = array.shape
+            self.dtype = array.dtype
+
+        def __array__(self, dtype=None):
+            return self._array
+
+    def test_auto_axes_are_not_remembered_between_arrays(self):
+        four = np.zeros((4, 5, 6, 2))          # z, x, y, channel
+        three = np.zeros((4, 5, 6))            # z, x, y
+
+        reader = TileVolumeReader("zarr", source_axes="auto", channel_mode="magnitude")
+
+        self.assertEqual(
+            reader.resolve_axes(self.FakeZarr(four, ("z", "x", "y", "channel"))), "zxyc"
+        )
+        # the reader must not have latched onto the first answer
+        self.assertEqual(reader.source_axes, "auto")
+        self.assertEqual(
+            reader.resolve_axes(self.FakeZarr(three, ("z", "x", "y"))), "zxy"
+        )
+
+    def test_explicit_axes_win_over_inference(self):
+        reader = TileVolumeReader("zarr", source_axes="zxyc")
+        four = np.zeros((4, 5, 6, 2))
+
+        self.assertEqual(
+            reader.resolve_axes(self.FakeZarr(four, ("t", "c", "z", "y"))), "zxyc"
+        )
+
+    def test_canonical_stack_accepts_a_per_call_order(self):
+        reader = TileVolumeReader("zarr", source_axes="auto")
+        raw = da.from_array(np.zeros((4, 5, 6)), chunks=-1)
+
+        self.assertEqual(reader.canonical_stack(raw, "zxy").shape, (1, 1, 4, 6, 5))
+
+
+class TestRetriable(unittest.TestCase):
+    """
+    fsspec wraps a 503 and a genuine 404 in the SAME exception type, so the decision has
+    to be made on the wrapped cause, not the outermost class.
+    """
+
+    @staticmethod
+    def wrapped(cause):
+        try:
+            try:
+                raise cause
+            except Exception as inner:
+                raise RuntimeError("Reference 'c/0/0/0/0' failed to fetch") from inner
+        except RuntimeError as outer:
+            return outer
+
+    def test_transient_causes_are_retriable(self):
+        for cause in (TimeoutError("timed out"), ConnectionResetError("reset"),
+                      ConnectionError("dropped")):
+            self.assertTrue(is_retriable(self.wrapped(cause)), cause)
+
+    def test_missing_data_is_not_retriable(self):
+        for cause in (FileNotFoundError("no such chunk"), KeyError("c/0/0/0/0")):
+            self.assertFalse(is_retriable(self.wrapped(cause)), cause)
+
+    def test_programming_errors_are_not_retriable(self):
+        error = ValueError("source_axes 'zxyc' describes 4 axes but the array has 3")
+
+        self.assertFalse(is_retriable(error))
+
+    def test_http_status_on_the_cause_is_inspected(self):
+        slow = type("ClientResponseError", (Exception,), {})()
+        slow.status = 503
+        self.assertTrue(is_retriable(self.wrapped(slow)))
+
+        gone = type("ClientResponseError", (Exception,), {})()
+        gone.status = 404
+        self.assertFalse(is_retriable(self.wrapped(gone)))
+
+    def test_botocore_style_error_code_is_inspected(self):
+        throttled = type("ClientError", (Exception,), {})()
+        throttled.response = {"Error": {"Code": "SlowDown"},
+                              "ResponseMetadata": {"HTTPStatusCode": 503}}
+        self.assertTrue(is_retriable(throttled))
+
+        missing = type("ClientError", (Exception,), {})()
+        missing.response = {"Error": {"Code": "NoSuchKey"},
+                            "ResponseMetadata": {"HTTPStatusCode": 404}}
+        self.assertFalse(is_retriable(missing))
+
+    def test_a_cycle_in_the_chain_terminates(self):
+        a = ValueError("a")
+        b = ValueError("b")
+        a.__cause__ = b
+        b.__cause__ = a
+
+        self.assertFalse(is_retriable(a))
+
+    def test_urllib_reason_is_followed(self):
+        """
+        urllib does not chain: URLError keeps the real failure in .reason, so a
+        connection reset arrives as URLError(ConnectionResetError(...)) with an empty
+        __cause__. Following only the standard chain silently calls it permanent.
+        """
+        import urllib.error
+
+        reset = urllib.error.URLError(ConnectionResetError(54, "Connection reset by peer"))
+        self.assertTrue(is_retriable(reset))
+
+        self.assertTrue(is_retriable(urllib.error.HTTPError("u", 503, "busy", {}, None)))
+        self.assertFalse(is_retriable(urllib.error.HTTPError("u", 404, "gone", {}, None)))

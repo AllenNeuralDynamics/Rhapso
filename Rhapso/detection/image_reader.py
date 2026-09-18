@@ -1,7 +1,5 @@
 import zarr
 import numpy as np
-from bioio import BioImage
-import bioio_tifffile
 import dask.array as da
 import s3fs
 
@@ -9,22 +7,37 @@ import s3fs
 Image Reader loads and downsamples Zarr and TIFF OME data
 """
 
-class CustomBioImage(BioImage):
-    @property
-    def standard_metadata(self):
-        return self.reader.standard_metadata
 
-    @property
-    def scale(self):
-        return self.reader.scale
+def custom_bio_tiff_image(file_path):
+    """
+    Open a TIFF through bioio, exposing the reader's metadata properties.
 
-    @property
-    def time_interval(self):
-        return self.reader.time_interval
+    bioio is imported here rather than at module scope, and the subclass is built on
+    demand, so reading Zarr does not require a tiff reader to be installed. It used to:
+    `class CustomBioImage(BioImage)` at module level made bioio a hard import for every
+    consumer of this module, including the Zarr-only paths.
+    """
+    from bioio import BioImage
+    import bioio_tifffile
 
-    @property
-    def dimension_properties(self):
-        return self.reader.dimension_properties
+    class CustomBioImage(BioImage):
+        @property
+        def standard_metadata(self):
+            return self.reader.standard_metadata
+
+        @property
+        def scale(self):
+            return self.reader.scale
+
+        @property
+        def time_interval(self):
+            return self.reader.time_interval
+
+        @property
+        def dimension_properties(self):
+            return self.reader.dimension_properties
+
+    return CustomBioImage(file_path, reader=bioio_tifffile.Reader)
 
 class ImageReader:
     def __init__(self, file_type):
@@ -117,9 +130,7 @@ class ImageReader:
         """
         Open a TIFF as a dask stack. Extracted alongside open_zarr_array for reuse.
         """
-        img = CustomBioImage(file_path, reader=bioio_tifffile.Reader)
-
-        return img.get_dask_stack()
+        return custom_bio_tiff_image(file_path).get_dask_stack()
 
     def fetch_image_data(self, record, dsxy, dsz):
         """

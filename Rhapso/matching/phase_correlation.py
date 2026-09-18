@@ -176,6 +176,79 @@ class PhaseCorrelation:
 
         return 0, n + d, -d, n
 
+    def sliding_box_sums(self, prefix, shape):
+        """
+        Sum over every box of `shape` fully contained in a prefix-summed volume, all at
+        once -- the many-positions-at-once counterpart to `box`, needed where every
+        candidate position is scored (template_surface) rather than one lag at a time
+        (ncc_surface's loop, whose per-lag overlap size varies and so cannot be
+        vectorised the same way).
+        """
+        dz, dy, dx = shape
+
+        return (
+            prefix[dz:, dy:, dx:] - prefix[:-dz, dy:, dx:] - prefix[dz:, :-dy, dx:]
+            - prefix[dz:, dy:, :-dx] + prefix[:-dz, :-dy, dx:] + prefix[:-dz, dy:, :-dx]
+            + prefix[dz:, :-dy, :-dx] - prefix[:-dz, :-dy, :-dx]
+        )
+
+    def template_surface(self, window, template):
+        """
+        NCC of `template` at every position where it is fully contained inside `window`.
+
+        Unlike ncc_surface, the compared voxel count (template.size) is the same at
+        every position, so there is no partial-overlap bias to normalise away -- the
+        "sliver" effect where a candidate shift near the search boundary is scored on a
+        shrunken, unrepresentative slice of the data. Every position here compares the
+        complete template against the region under it, which is exactly what
+        OverlapCutouts.cutout_mode="window" sets up: a small template box and a larger
+        window box, sized so the template stays fully contained anywhere within the
+        configured search margin.
+
+        No windowing is applied, and deliberately so: this is a valid (non-circular)
+        correlation -- the only positions considered are ones with no wrap-around -- so
+        there is no edge energy to suppress, and a taper would only distort the
+        normalisation term instead of protecting it from anything.
+        """
+        window = np.asarray(window, dtype=np.float64)
+        template = np.asarray(template, dtype=np.float64)
+
+        if window.ndim != 3 or template.ndim != 3:
+            raise ValueError("expected 3D window and template volumes")
+
+        if np.any(np.asarray(window.shape) < np.asarray(template.shape)):
+            raise ValueError(
+                f"window {window.shape} must be at least as large as template "
+                f"{template.shape} on every axis"
+            )
+
+        n = template.size
+        template_mean = template.mean()
+        template_var = float(((template - template_mean) ** 2).sum())
+
+        pad = [w + t - 1 for w, t in zip(window.shape, template.shape)]
+        fw = scipy_fft.rfftn(window, pad)
+        ft = scipy_fft.rfftn(template[::-1, ::-1, ::-1], pad)
+        full = scipy_fft.irfftn(fw * ft, pad)
+
+        tz, ty, tx = template.shape
+        # valid-correlation slice: position p's numerator is full[p + template_shape - 1]
+        numerator = full[tz - 1: window.shape[0], ty - 1: window.shape[1],
+                         tx - 1: window.shape[2]]
+
+        window_sum = self.sliding_box_sums(self.prefix_sums(window), template.shape)
+        window_sq_sum = self.sliding_box_sums(self.prefix_sums(window * window), template.shape)
+        window_var = window_sq_sum - window_sum * window_sum / n
+
+        with np.errstate(invalid="ignore", divide="ignore"):
+            surface = (numerator - window_sum * template_mean) / np.sqrt(
+                window_var * template_var
+            )
+
+        surface[~np.isfinite(surface)] = -1.0
+
+        return surface
+
     # ------------------------------------------------------------------
     # peak handling
     # ------------------------------------------------------------------
@@ -251,6 +324,76 @@ class PhaseCorrelation:
         )
 
     # ------------------------------------------------------------------
+    def _finish(self, surface, origin, quality):
+        """
+        Shared tail for every correlation method: locate the peak, gate it, refine it,
+        and turn it into a shift relative to `origin` -- the surface index that means
+        "no shift". `origin` is `center` for phase_surface/ncc_surface (the middle of a
+        symmetric +-half search) and the window-local predicted template position for
+        template_surface; the arithmetic here does not care which.
+        """
+        peak_index = np.unravel_index(int(np.argmax(surface)), surface.shape)
+        peak_value = float(surface[peak_index])
+
+        quality["peak"] = peak_value
+        quality["peak_ratio"] = self.peak_ratio(surface, peak_index, peak_value)
+
+        # How far the peak sits from the edge of the searched region. For ncc/template
+        # that region IS the search bound (max_shift, or the window minus the template),
+        # so a peak on its face means the true displacement is probably outside the
+        # search and the reported value is just wherever the surface got cut off.
+        quality["edge_distance"] = int(
+            min(min(int(p), int(s) - 1 - int(p))
+                for p, s in zip(peak_index, surface.shape))
+        )
+
+        if peak_value < self.min_peak:
+            quality["reason"] = "peak below min_peak"
+            return None, quality
+
+        # Checked after min_peak so that noise is called noise rather than blamed on the
+        # window. This is the failure that otherwise passes silently: a broad peak
+        # clipped by the search bound still scores high, so min_peak lets a boundary lag
+        # through as if it were a measurement.
+        if quality["edge_distance"] < self.boundary_tolerance:
+            quality["reason"] = (
+                "peak on the edge of the search window; the true shift is probably "
+                "outside it -- increase max_shift"
+            )
+            return None, quality
+
+        if quality["peak_ratio"] < self.min_peak_ratio:
+            quality["reason"] = "ambiguous peak, ratio below min_peak_ratio"
+            return None, quality
+
+        if self.peak_mode == "absolute":
+            offset = np.zeros(3, dtype=np.float64)
+        elif self.peak_mode == "centroid":
+            offset = self.centroid_offset(surface, peak_index)
+        elif self.peak_mode == "quadratic":
+            offset = self.quadratic_offset(surface, peak_index)
+
+            if offset is None:
+                quality["reason"] = "quadratic refinement rejected the peak"
+                return None, quality
+        else:
+            raise ValueError(
+                f"unknown peak_mode {self.peak_mode!r}, expected "
+                "'absolute', 'centroid' or 'quadratic'"
+            )
+
+        shift = np.asarray(peak_index, dtype=np.float64) + offset - np.asarray(
+            origin, dtype=np.float64
+        )
+
+        if self.max_shift is not None and np.any(np.abs(shift) > self.max_shift):
+            quality["reason"] = "shift exceeds max_shift"
+            return None, quality
+
+        quality["shift"] = shift.tolist()
+
+        return shift, quality
+
     def correlate(self, volume_a, volume_b):
         """
         Measure the shift between two equal-shaped cutouts.
@@ -293,62 +436,46 @@ class PhaseCorrelation:
         else:
             raise ValueError(f"unknown method {self.method!r}, expected 'phase' or 'ncc'")
 
-        peak_index = np.unravel_index(int(np.argmax(surface)), surface.shape)
-        peak_value = float(surface[peak_index])
+        return self._finish(surface, center, quality)
 
-        quality["peak"] = peak_value
-        quality["peak_ratio"] = self.peak_ratio(surface, peak_index, peak_value)
+    def correlate_template(self, window_volume, template_volume, origin):
+        """
+        Locate `template_volume` inside `window_volume` -- the bias-free counterpart to
+        correlate()'s method="ncc", for use with OverlapCutouts.cutout_mode="window".
 
-        # How far the peak sits from the edge of the searched region. For the ncc
-        # method that region IS the max_shift box, so a peak on its face means the true
-        # displacement is probably outside the search and the reported value is just
-        # wherever the surface got cut off.
-        quality["edge_distance"] = int(
-            min(min(int(p), int(s) - 1 - int(p))
-                for p, s in zip(peak_index, surface.shape))
+        Same peak handling, quality gates and sub-voxel refinement as correlate(), via
+        the shared _finish tail; the only real difference is how the surface is built
+        (template_surface instead of ncc_surface/phase_surface), since the template is
+        always fully contained in the window rather than the two cutouts sliding past
+        each other with a shrinking overlap.
+
+        `origin` is the window-local index (one float per axis) where the template's
+        lower corner would land if the current layout were already exactly correct --
+        the "zero shift" reference that ncc_surface computes internally as `half`, but
+        which here depends on where each box actually landed after being clipped to its
+        own tile's bounds, so the caller (OverlapCutouts.window_and_template) supplies
+        it rather than this method reconstructing it from the volumes alone.
+        """
+        window = np.asarray(window_volume)
+        template = np.asarray(template_volume)
+
+        if window.ndim != 3 or template.ndim != 3:
+            raise ValueError(
+                f"expected 3D window and template volumes, got {window.ndim} and "
+                f"{template.ndim} dimensions"
+            )
+
+        quality = {"method": "template", "peak": 0.0, "peak_ratio": 0.0,
+                   "edge_distance": -1, "reason": None}
+
+        if window.std() <= 0.0 or template.std() <= 0.0:
+            quality["reason"] = "flat cutout"
+            return None, quality
+
+        # windowing is a symptom of the same non-issue template_surface's own docstring
+        # explains: a valid correlation has no wrap-around to suppress
+        surface = self.template_surface(
+            self.prepare(window, False), self.prepare(template, False)
         )
 
-        if peak_value < self.min_peak:
-            quality["reason"] = "peak below min_peak"
-            return None, quality
-
-        # Checked after min_peak so that noise is called noise rather than blamed on the
-        # window. This is the failure that otherwise passes silently: a broad ncc peak
-        # clipped by the search bound still scores high, so min_peak lets a boundary lag
-        # through as if it were a measurement.
-        if quality["edge_distance"] < self.boundary_tolerance:
-            quality["reason"] = (
-                "peak on the edge of the search window; the true shift is probably "
-                "outside it -- increase max_shift"
-            )
-            return None, quality
-
-        if quality["peak_ratio"] < self.min_peak_ratio:
-            quality["reason"] = "ambiguous peak, ratio below min_peak_ratio"
-            return None, quality
-
-        if self.peak_mode == "absolute":
-            offset = np.zeros(3, dtype=np.float64)
-        elif self.peak_mode == "centroid":
-            offset = self.centroid_offset(surface, peak_index)
-        elif self.peak_mode == "quadratic":
-            offset = self.quadratic_offset(surface, peak_index)
-
-            if offset is None:
-                quality["reason"] = "quadratic refinement rejected the peak"
-                return None, quality
-        else:
-            raise ValueError(
-                f"unknown peak_mode {self.peak_mode!r}, expected "
-                "'absolute', 'centroid' or 'quadratic'"
-            )
-
-        shift = np.asarray(peak_index, dtype=np.float64) + offset - center
-
-        if self.max_shift is not None and np.any(np.abs(shift) > self.max_shift):
-            quality["reason"] = "shift exceeds max_shift"
-            return None, quality
-
-        quality["shift"] = shift.tolist()
-
-        return shift, quality
+        return self._finish(surface, origin, quality)

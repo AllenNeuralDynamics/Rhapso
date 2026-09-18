@@ -240,3 +240,191 @@ class TestOverlapCutouts(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestWindowMode(unittest.TestCase):
+    """
+    cutout_mode="window": a large box in A (the window) and a small box in B (the
+    template), sized so the template stays fully contained anywhere within
+    search_margin of its predicted position -- register_seams.py's own geometry.
+    """
+
+    @staticmethod
+    def translation(offset):
+        matrix = np.eye(4)
+        matrix[:3, 3] = np.asarray(offset, dtype=float)
+
+        return matrix
+
+    def test_window_contains_template_at_every_extreme(self):
+        """
+        The property the whole mode exists for: the template box must fit entirely
+        inside the window box on every axis, with room to spare for the search margin.
+        """
+        size = (1000, 1000, 200)
+        cutter = OverlapCutouts(
+            cutout_mode="window", cutout_size=(50, 50, 100),
+            grid_counts=(1, 1, 1), search_margin=(20, 20, 15),
+        )
+
+        boxes = cutter.run(
+            self.translation((0, 0, 0)), size, self.translation((900, 0, 0)), size
+        )
+
+        self.assertEqual(len(boxes), 1)
+        box = boxes[0]
+        (wlo, whi), (tlo, thi) = box["box_a"], box["box_b"]
+
+        window_size = whi - wlo + 1
+        template_size = thi - tlo + 1
+        np.testing.assert_array_equal(template_size, np.array([50, 50, 100]))
+        # window must be at least template + 2*search_margin, up to the overlap's extent
+        self.assertTrue(np.all(window_size >= template_size))
+        self.assertTrue(np.all(window_size - template_size >= 2 * np.array([20, 20, 15]) - 1))
+        self.assertNotIn("size", box)
+        self.assertIn("origin", box)
+
+    def test_origin_is_zero_when_layout_is_already_correct(self):
+        """
+        If A and B are placed exactly as the (pure-translation) registrations say, the
+        template's predicted position coincides with where it is centred in the window
+        -- i.e. origin should equal the offset of the template's centre from the
+        window's own lower corner.
+        """
+        size = (1000, 1000, 200)
+        cutter = OverlapCutouts(
+            cutout_mode="window", cutout_size=(40, 40, 40),
+            grid_counts=(1, 1, 1), search_margin=(10, 10, 10),
+        )
+
+        boxes = cutter.run(
+            self.translation((0, 0, 0)), size, self.translation((900, 0, 0)), size
+        )
+
+        box = boxes[0]
+        (wlo, _whi), (tlo, thi) = box["box_a"], box["box_b"]
+        template_size = thi - tlo + 1
+
+        # template_lower's predicted position in A == tlo + delta; delta here is the
+        # A-minus-B centre offset, which for a pure x-translation of 900 is (900,0,0)
+        # (a-side centre and b-side centre are the SAME physical point, so a_center -
+        # b_center = the tile offset). origin = (tlo + delta) - wlo.
+        expected_template_lower_in_a = tlo + np.array([900, 0, 0])
+        np.testing.assert_array_equal(box["origin"], (expected_template_lower_in_a - wlo).astype(float))
+        # and independently: since the window is centred on the SAME predicted point as
+        # the template, origin should just be the window's own half-size (minus template
+        # half-size adjustment) -- sanity check via direct recomputation
+        self.assertTrue(np.all(box["origin"] >= 0))
+        self.assertTrue(np.all(box["origin"] + template_size <= (box["box_a"][1] - wlo + 1)))
+
+    def test_grid_counts_places_several_non_coplanar_templates(self):
+        size = (1000, 1000, 200)
+        cutter = OverlapCutouts(
+            cutout_mode="window", cutout_size=(30, 30, 30),
+            grid_counts=(2, 2, 2), search_margin=(10, 10, 10),
+        )
+
+        boxes = cutter.run(
+            self.translation((0, 0, 0)), size, self.translation((900, 0, 0)), size
+        )
+
+        self.assertGreaterEqual(len(boxes), 4)
+        centers = np.array([box["center_a"] for box in boxes])
+        self.assertGreater(len(set(centers[:, 2].round(3))), 1)   # not all one z-plane
+
+    def test_template_too_big_for_the_overlap_is_dropped(self):
+        """
+        window_and_template directly (rather than through run()): box_centers() already
+        clamps the requested size against the A-side overlap span before this method
+        ever sees it, so a too-big REQUEST cannot be constructed through run() -- a too-
+        small B-side usable region is what actually exercises the drop path.
+        """
+        cutter = OverlapCutouts(search_margin=(10, 10, 10), min_cutout=(16, 16, 8))
+        a_limits = (np.array([0, 0, 0]), np.array([999, 999, 199]))
+        b_limits = (np.array([0, 0, 0]), np.array([999, 999, 5]))    # only 6 z-voxels
+
+        placed = cutter.window_and_template(
+            np.array([50.0, 50.0, 50.0]), np.array([0.0, 0.0, 0.0]),
+            (50, 50, 50), a_limits, b_limits,
+        )
+
+        self.assertIsNone(placed)   # template z-size clamps to 6, below min_cutout's 8
+
+    def test_window_extends_past_the_naive_overlap_estimate(self):
+        """
+        The estimated overlap along the seam axis is only 100 voxels wide (a 10%
+        overlap on a 1000-voxel tile) -- far narrower than a search_margin of 200 needs.
+        The window must be free to reach past that estimate into the rest of tile A's
+        own usable range, since the estimate came from the very layout the search
+        exists to correct: capping the window at [900, 999] would search only inside
+        the naive guess and could never find a true offset outside it.
+        """
+        size = (1000, 1000, 200)
+        cutter = OverlapCutouts(
+            cutout_mode="window", cutout_size=(50, 50, 50),
+            grid_counts=(1, 1, 1), search_margin=(200, 200, 200),
+        )
+
+        boxes = cutter.run(
+            self.translation((0, 0, 0)), size, self.translation((900, 0, 0)), size
+        )
+
+        self.assertEqual(len(boxes), 1)
+        (wlo, whi), (tlo, thi) = boxes[0]["box_a"], boxes[0]["box_b"]
+        window_size = whi - wlo + 1
+        template_size = thi - tlo + 1
+
+        # the window reaches well below x=900 -- into tile A proper, not just the
+        # nominal overlap -- and still stays inside tile A's own bounds [0, 999]
+        self.assertLess(wlo[0], 900)
+        self.assertGreaterEqual(wlo[0], 0)
+        self.assertLessEqual(whi[0], 999)
+        # and it actually achieves close to the requested margin, rather than being
+        # silently capped back down to the template size
+        self.assertGreaterEqual(window_size[0], template_size[0] + 2 * 200 - 1)
+
+    def test_window_still_stays_within_tile_a_bounds(self):
+        """
+        The window's freedom to exceed the overlap estimate is not unlimited -- it is
+        still tile A's own data, so it cannot exceed tile A's own usable extent.
+        """
+        size = (1000, 1000, 200)
+        cutter = OverlapCutouts(
+            cutout_mode="window", cutout_size=(50, 50, 50),
+            grid_counts=(1, 1, 1), search_margin=(5000, 5000, 5000),
+        )
+
+        boxes = cutter.run(
+            self.translation((0, 0, 0)), size, self.translation((900, 0, 0)), size
+        )
+
+        self.assertEqual(len(boxes), 1)
+        (wlo, whi), _template = boxes[0]["box_a"], boxes[0]["box_b"]
+        self.assertGreaterEqual(wlo[0], 0)
+        self.assertLessEqual(whi[0], 999)
+
+    def test_unknown_cutout_mode_still_raises(self):
+        cutter = OverlapCutouts(cutout_mode="not-a-mode")
+
+        with self.assertRaisesRegex(ValueError, "single.*grid.*window"):
+            cutter.box_centers(np.zeros(3), np.array([100, 100, 100]))
+
+    def test_no_placement_room_gives_one_position_not_duplicates(self):
+        """
+        A template exactly as wide as the overlap along an axis leaves zero room to
+        spread multiple positions there (high == low in the inset math). Requesting
+        count > 1 on that axis must fall back to ONE position, not repeat the same
+        point count times -- a repeated point is a duplicate correspondence, not a
+        second measurement, and would make a solver's fit look better than it is.
+        """
+        cutter = OverlapCutouts(cutout_mode="grid", cutout_size=(100, 30, 30),
+                                grid_counts=(2, 2, 2))
+        # overlap exactly 100 wide in x -- the template's own x-size -- so the x
+        # inset band has zero width
+        lower, upper = np.array([900, 0, 0]), np.array([999, 999, 199])
+
+        centers, _size = cutter.box_centers(lower, upper)
+        xs = sorted({round(float(c[0]), 6) for c in centers})
+
+        self.assertEqual(xs, [949.5])
+        self.assertEqual(len(centers), 1 * 2 * 2)   # x collapses; y, z still spread

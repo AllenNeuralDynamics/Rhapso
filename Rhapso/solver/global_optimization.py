@@ -477,7 +477,9 @@ class GlobalOptimization:
         if self.run_type in ("affine", "split-affine"):
             return tile["model"]["regularized"]
 
-        if self.run_type == "rigid":
+        if self.run_type in ("rigid", "translation"):
+            # translation reuses the "b" slot -- it is a rigid model with the rotation
+            # block pinned to identity, not a distinct model family with its own slot
             return tile["model"]["b"]
 
         raise ValueError(f"Unknown run_type: {self.run_type}")
@@ -838,6 +840,79 @@ class GlobalOptimization:
 
         return rigid_model
 
+    def translation_fit_model(self, translation_model, tile):
+        """
+        Compute a weighted best-fit pure translation using active matches only.
+
+        The same weighted-centroid computation rigid_fit_model uses to seed its rotation
+        estimate, with the rotation step skipped entirely: R is fixed at the identity, so
+        t = qc - pc is already the optimum (rigid_fit_model's own t = qc - R @ pc reduces
+        to exactly this when R = I). No eigendecomposition, no quaternion -- translation
+        is not a restricted rigid fit computed the expensive way, it is what is left when
+        the rotation step is simply not there.
+        """
+        all_weights = np.asarray(
+            tile["_weights"],
+            dtype=np.float64,
+        )
+
+        active_mask = all_weights > 0.0
+
+        P = tile["_p1_l"][active_mask]
+        Q = tile["_p2_w"][active_mask]
+        weights = all_weights[active_mask]
+
+        if len(P) == 0:
+            return translation_model
+
+        if len(P) != len(Q) or len(P) != len(weights):
+            raise ValueError(
+                "Translation fit received mismatched point and weight counts"
+            )
+
+        if (
+            not np.all(np.isfinite(weights))
+            or np.any(weights < 0.0)
+        ):
+            raise ValueError(
+                "Translation fit weights must be finite and non-negative"
+            )
+
+        weight_sum = float(
+            np.sum(weights)
+        )
+
+        if weight_sum <= 0.0:
+            return translation_model
+
+        pc = np.sum(
+            P * weights[:, None],
+            axis=0,
+        ) / weight_sum
+
+        qc = np.sum(
+            Q * weights[:, None],
+            axis=0,
+        ) / weight_sum
+
+        t = qc - pc
+
+        translation_model["m00"] = 1.0
+        translation_model["m01"] = 0.0
+        translation_model["m02"] = 0.0
+        translation_model["m10"] = 0.0
+        translation_model["m11"] = 1.0
+        translation_model["m12"] = 0.0
+        translation_model["m20"] = 0.0
+        translation_model["m21"] = 0.0
+        translation_model["m22"] = 1.0
+
+        translation_model["m03"] = float(t[0])
+        translation_model["m13"] = float(t[1])
+        translation_model["m23"] = float(t[2])
+
+        return translation_model
+
     def optimize_one_pass(self, iteration_offset):
         """
         Run one complete optimization pass using the current match weights.
@@ -1147,6 +1222,10 @@ class GlobalOptimization:
     def fit(self, tile):
         """Fit the active transform model against current target world points."""
         if len(tile["_p1_l"]) == 0:
+            return
+
+        if self.run_type == "translation":
+            tile["model"]["b"] = self.translation_fit_model(tile["model"]["b"], tile)
             return
 
         rigid = self.rigid_fit_model(tile["model"]["b"], tile)

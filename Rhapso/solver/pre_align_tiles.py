@@ -306,6 +306,89 @@ class PreAlignTiles:
 
         return rigid_model
 
+    def translation_fit_model(self, translation_model, matches):
+        """
+        Compute a weighted best-fit pure translation.
+
+        Same weighted centroids rigid_fit_model computes on its way to a rotation
+        estimate; here the rotation step is simply skipped (t = qc - pc is what
+        rigid_fit_model's t = qc - R @ pc already reduces to when R = I).
+        """
+        if len(matches) == 0:
+            return translation_model
+
+        P = np.asarray(
+            [match["p1"]["l"] for match in matches],
+            dtype=np.float64,
+        )
+
+        Q = np.asarray(
+            [match["p2"]["w"] for match in matches],
+            dtype=np.float64,
+        )
+
+        weights = np.asarray(
+            [
+                match.get(
+                    "base_weight",
+                    match.get(
+                        "weight",
+                        match.get("p1", {}).get("weight", 1.0),
+                    ),
+                )
+                for match in matches
+            ],
+            dtype=np.float64,
+        )
+
+        if len(P) != len(Q) or len(P) != len(weights):
+            raise ValueError(
+                "Translation fit received mismatched point and weight counts"
+            )
+
+        if (
+            not np.all(np.isfinite(weights))
+            or np.any(weights < 0.0)
+        ):
+            raise ValueError(
+                "Translation fit weights must be finite and non-negative"
+            )
+
+        weight_sum = float(np.sum(weights))
+
+        if weight_sum <= 0.0:
+            raise ValueError(
+                "Translation fit requires positive total weight"
+            )
+
+        pc = np.sum(
+            P * weights[:, None],
+            axis=0,
+        ) / weight_sum
+
+        qc = np.sum(
+            Q * weights[:, None],
+            axis=0,
+        ) / weight_sum
+
+        t = qc - pc
+
+        translation_model["m00"] = 1.0
+        translation_model["m01"] = 0.0
+        translation_model["m02"] = 0.0
+        translation_model["m10"] = 0.0
+        translation_model["m11"] = 1.0
+        translation_model["m12"] = 0.0
+        translation_model["m20"] = 0.0
+        translation_model["m21"] = 0.0
+        translation_model["m22"] = 1.0
+
+        translation_model["m03"] = float(t[0])
+        translation_model["m13"] = float(t[1])
+        translation_model["m23"] = float(t[2])
+
+        return translation_model
+
     def affine_fit_model(self, affine_model, matches):
         """
         Compute a weighted full 3D affine transform.
@@ -449,6 +532,10 @@ class PreAlignTiles:
         """
         Fit the same model family used by global optimization.
         """
+        if self.run_type == "translation":
+            tile["model"]["b"] = self.translation_fit_model(tile["model"]["b"], pm)
+            return tile
+
         rigid = self.rigid_fit_model(
             tile["model"]["b"],
             pm,
@@ -498,12 +585,14 @@ class PreAlignTiles:
 
         return point
     
-    def apply_transform_to_tile(self, tile):  
+    def apply_transform_to_tile(self, tile):
         if self.run_type == "affine" or self.run_type == "split-affine":
-            model = tile['model']['regularized'] 
-        elif self.run_type == "rigid":
-            model = tile['model']['b'] 
-        
+            model = tile['model']['regularized']
+        elif self.run_type == "rigid" or self.run_type == "translation":
+            model = tile['model']['b']
+        else:
+            raise ValueError(f"Unknown run_type: {self.run_type}")
+
         for match in tile['matches']:
             match['p1']['w'][:] = match['p1']['l']
             self.apply_model_in_place(match['p1']['w'], model) 

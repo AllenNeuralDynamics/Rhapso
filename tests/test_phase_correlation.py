@@ -305,3 +305,124 @@ class TestLogTransform(unittest.TestCase):
             np.testing.assert_array_equal(
                 np.rint(shift).astype(int), np.array([2, -1, 1])
             )
+
+
+class TestTemplateSurface(unittest.TestCase):
+    """
+    Template-in-window correlation: the template is always fully contained in the
+    window, so unlike ncc_surface's +-half search, the compared voxel count never
+    shrinks as the candidate position moves -- there is no "sliver" bias at the edges of
+    the search range. This is register_seams.py's own correlation geometry, generalised
+    for reuse across many small cutouts (see OverlapCutouts.cutout_mode="window").
+    """
+
+    @staticmethod
+    def embed(window_shape, template_shape, position, seed=0):
+        """A random window with a copy of a random template embedded at `position`."""
+        rng = np.random.default_rng(seed)
+        window = rng.normal(size=window_shape)
+        template = TestPhaseCorrelation.textured_volume(shape=template_shape, seed=seed + 1)
+
+        lo = np.asarray(position, dtype=int)
+        hi = lo + np.asarray(template_shape)
+        window[lo[0]:hi[0], lo[1]:hi[1], lo[2]:hi[2]] = template
+
+        return window, template
+
+    def test_recovers_the_embedded_position(self):
+        window, template = self.embed((60, 60, 60), (20, 20, 20), (15, 22, 30))
+        pc = PhaseCorrelation(peak_mode="absolute")
+
+        surface = pc.template_surface(window, template)
+        peak = np.unravel_index(int(np.argmax(surface)), surface.shape)
+
+        self.assertEqual(peak, (15, 22, 30))
+        self.assertGreater(surface[peak], 0.99)
+
+    def test_surface_shape_is_valid_correlation_shape(self):
+        window, template = self.embed((60, 50, 40), (20, 15, 10), (5, 5, 5))
+        pc = PhaseCorrelation()
+
+        surface = pc.template_surface(window, template)
+
+        self.assertEqual(surface.shape, (41, 36, 31))     # window - template + 1
+
+    def test_peak_quality_does_not_degrade_near_the_search_boundary(self):
+        """
+        The property the whole feature exists for: the recovered peak value must not
+        depend on how close the embedded position is to the edge of the window, since
+        the template is fully contained everywhere in the valid range. A biased
+        (sliver-prone) correlator would score edge positions lower.
+        """
+        pc = PhaseCorrelation()
+        peaks = []
+
+        for position in ((0, 0, 0), (20, 20, 20), (39, 39, 39)):    # corner, middle, far corner
+            window, template = self.embed((60, 60, 60), (20, 20, 20), position, seed=3)
+            surface = pc.template_surface(window, template)
+            peaks.append(float(surface.max()))
+
+        for value in peaks:
+            self.assertGreater(value, 0.99)
+
+        self.assertLess(max(peaks) - min(peaks), 1e-6)
+
+    def test_window_smaller_than_template_raises(self):
+        pc = PhaseCorrelation()
+
+        with self.assertRaisesRegex(ValueError, "at least as large"):
+            pc.template_surface(np.zeros((10, 10, 10)), np.zeros((20, 10, 10)))
+
+    def test_correlate_template_matches_register_seams_convention(self):
+        """
+        End-to-end through correlate_template(): a template offset from its "expected"
+        position by a known amount must report exactly that shift, relative to `origin`.
+        """
+        window, template = self.embed((60, 60, 60), (20, 20, 20), (25, 30, 35), seed=7)
+        origin = np.array([20.0, 25.0, 30.0])         # the "expected" (zero-shift) index
+
+        pc = PhaseCorrelation(peak_mode="absolute", min_peak=0.5)
+        shift, quality = pc.correlate_template(window, template, origin)
+
+        self.assertIsNotNone(shift, quality)
+        np.testing.assert_array_equal(shift, np.array([5.0, 5.0, 5.0]))
+        self.assertGreater(quality["peak"], 0.99)
+
+    def test_correlate_template_rejects_flat_input(self):
+        pc = PhaseCorrelation()
+        shift, quality = pc.correlate_template(
+            np.zeros((30, 30, 30)), np.zeros((10, 10, 10)), np.zeros(3)
+        )
+
+        self.assertIsNone(shift)
+        self.assertEqual(quality["reason"], "flat cutout")
+
+    def test_correlate_template_boundary_check_reuses_the_same_gate(self):
+        """
+        A template that only matches right at the edge of the valid range must be
+        rejected the same way an ncc_surface boundary peak is -- _finish is shared, so
+        this is really a test that the sharing actually happened.
+        """
+        window, template = self.embed((40, 40, 40), (20, 20, 20), (0, 0, 0), seed=9)
+        origin = np.array([10.0, 10.0, 10.0])
+
+        pc = PhaseCorrelation(peak_mode="absolute", min_peak=0.5, boundary_tolerance=1)
+        shift, quality = pc.correlate_template(window, template, origin)
+
+        self.assertIsNone(shift)
+        self.assertIn("edge of the search window", quality["reason"])
+
+    def test_correlate_template_subvoxel_and_max_shift_still_apply(self):
+        window, template = self.embed((60, 60, 60), (20, 20, 20), (20, 20, 20), seed=11)
+        origin = np.array([20.0, 20.0, 20.0])
+
+        exact = PhaseCorrelation(peak_mode="absolute", min_peak=0.5)
+        shift, _ = exact.correlate_template(window, template, origin)
+        np.testing.assert_array_equal(shift, np.zeros(3))
+
+        capped = PhaseCorrelation(peak_mode="absolute", min_peak=0.5, max_shift=(1, 1, 1))
+        window2, template2 = self.embed((60, 60, 60), (20, 20, 20), (25, 20, 20), seed=11)
+        shift2, quality2 = capped.correlate_template(window2, template2, origin)
+
+        self.assertIsNone(shift2)
+        self.assertEqual(quality2["reason"], "shift exceeds max_shift")

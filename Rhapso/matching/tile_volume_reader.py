@@ -1,3 +1,5 @@
+import time
+
 import dask.array as da
 import numpy as np
 
@@ -22,10 +24,84 @@ hard requirement of this module even when reading Zarr.
 
 CANONICAL_AXES = "tczyx"
 
+# Transient object-store conditions worth another attempt. Everything else -- a missing
+# chunk, a decode failure, a shape or axis mismatch -- is a fact about the data and
+# retrying it only delays the real error.
+RETRIABLE_TYPES = (
+    TimeoutError, ConnectionError, ConnectionResetError,
+    ConnectionAbortedError, BrokenPipeError,
+)
+RETRIABLE_STATUS = {408, 429, 500, 502, 503, 504}
+RETRIABLE_NAMES = {
+    "ClientOSError", "ServerTimeoutError", "ServerDisconnectedError",
+    "ClientPayloadError", "ClientConnectorError", "ClientConnectionError",
+    "ReadTimeoutError", "ConnectTimeoutError", "EndpointConnectionError",
+    "IncompleteReadError", "ResponseStreamingError", "ConnectionClosedError",
+}
+RETRIABLE_CODES = {
+    "SlowDown", "Throttling", "ThrottlingException", "RequestTimeout",
+    "RequestTimeTooSkewed", "InternalError", "ServiceUnavailable",
+    "RequestLimitExceeded", "TooManyRequests",
+}
+
+
+def is_retriable(error):
+    """
+    Is this failure worth another attempt?
+
+    The check walks the __cause__/__context__ chain rather than matching the outermost
+    type, because the outermost type does not discriminate: fsspec's
+    ReferenceFileSystem raises ReferenceNotReachable for a 503 AND for a genuinely
+    absent chunk. Only the wrapped cause says which happened, so an `except` clause
+    narrow enough to be correct cannot be written -- the test has to be on the chain.
+    """
+    seen = set()
+
+    while error is not None and id(error) not in seen:
+        seen.add(id(error))
+
+        if isinstance(error, RETRIABLE_TYPES):
+            return True
+
+        if type(error).__name__ in RETRIABLE_NAMES:
+            return True
+
+        # botocore style: error.response["ResponseMetadata"]["HTTPStatusCode"]
+        response = getattr(error, "response", None)
+
+        if isinstance(response, dict):
+            metadata = response.get("ResponseMetadata") or {}
+
+            if metadata.get("HTTPStatusCode") in RETRIABLE_STATUS:
+                return True
+
+            if (response.get("Error") or {}).get("Code") in RETRIABLE_CODES:
+                return True
+
+        # aiohttp / urllib style: a plain status attribute
+        for attribute in ("status", "status_code", "code"):
+            value = getattr(error, attribute, None)
+
+            if isinstance(value, int) and value in RETRIABLE_STATUS:
+                return True
+
+        # urllib wraps the real failure in URLError.reason rather than chaining it,
+        # so following only __cause__/__context__ would miss a connection reset.
+        reason = getattr(error, "reason", None)
+
+        if isinstance(reason, BaseException):
+            error = reason
+            continue
+
+        error = error.__cause__ or error.__context__
+
+    return False
+
 
 class TileVolumeReader:
     def __init__(self, file_type, channel_mode="single", channel=0, dsxy=1, dsz=1,
-                 timepoint_index=0, source_axes="tczyx", storage_options=None):
+                 timepoint_index=0, source_axes="tczyx", storage_options=None,
+                 read_attempts=4, read_backoff=2.0):
         self.file_type = file_type
         self.channel_mode = channel_mode
         self.channel = int(channel)
@@ -34,6 +110,8 @@ class TileVolumeReader:
         self.timepoint_index = int(timepoint_index)
         self.source_axes = str(source_axes).lower()
         self.storage_options = storage_options
+        self.read_attempts = int(read_attempts)
+        self.read_backoff = float(read_backoff)
         self._image_reader = None
 
     @property
@@ -54,16 +132,31 @@ class TileVolumeReader:
                 file_path, storage_options=self.storage_options
             )
 
-            if self.source_axes == "auto":
-                self.source_axes = self.axes_from_metadata(array)
-
-            return da.from_zarr(array)
+            return da.from_zarr(array), self.resolve_axes(array)
 
         if self.file_type == "tiff":
             # bioio hands back (i, t, c, z, y, x); drop the scene axis
-            return self.image_reader.open_tiff_stack(file_path)[0]
+            return self.image_reader.open_tiff_stack(file_path)[0], self.resolve_axes(None)
 
         raise ValueError(f"Unsupported file_type: {self.file_type}")
+
+    def resolve_axes(self, array):
+        """
+        The axis order for ONE array, without remembering it.
+
+        Caching the inferred order on the reader is a bug waiting to happen: a single
+        reader serves both tiles of a pair, and a mosaic need not be homogeneous. Slice
+        004 is not -- 23 tiles are (z, x, y, channel) and one is (z, x, y) -- so a
+        remembered "zxyc" makes the next tile fail with "describes 4 axes but the array
+        has 3".
+        """
+        if self.source_axes != "auto":
+            return self.source_axes
+
+        if array is None:
+            raise ValueError("source_axes='auto' is only supported for zarr sources")
+
+        return self.axes_from_metadata(array)
 
     def axes_from_metadata(self, array):
         """
@@ -99,7 +192,7 @@ class TileVolumeReader:
 
         return axes
 
-    def canonical_stack(self, raw):
+    def canonical_stack(self, raw, axes=None):
         """
         Reorder an array of arbitrary axis order into (t, c, z, y, x).
 
@@ -109,7 +202,7 @@ class TileVolumeReader:
         the source order and transpose -- lazily, so it costs nothing until a box is
         read. Missing axes are inserted with length 1.
         """
-        axes = self.source_axes
+        axes = axes or self.source_axes
 
         if len(axes) != raw.ndim:
             raise ValueError(
@@ -188,9 +281,8 @@ class TileVolumeReader:
         points in a different space from the DoG points and the solver would silently fit
         the wrong thing.
         """
-        reduced = self.reduce_channels(
-            self.canonical_stack(self.open_stack(file_path))
-        )
+        raw, axes = self.open_stack(file_path)
+        reduced = self.reduce_channels(self.canonical_stack(raw, axes))
         reduced = reduced.astype(np.float32).transpose()
 
         return self.image_reader.interface_downsampling(reduced, self.dsxy, self.dsz)
@@ -207,7 +299,32 @@ class TileVolumeReader:
 
         box = stack[lb[0]:ub[0] + 1, lb[1]:ub[1] + 1, lb[2]:ub[2] + 1]
 
-        return box.compute() if hasattr(box, "compute") else np.asarray(box)
+        if not hasattr(box, "compute"):
+            return np.asarray(box)
+
+        # Object stores throttle, time out and drop connections under load, and a
+        # virtual store surfaces all of that the same way a missing chunk would --
+        # fsspec's ReferenceFileSystem raises ReferenceNotReachable for any fetch
+        # failure, not just a 404. Without a retry a transient 503 looks exactly like
+        # absent data, which is a genuinely misleading diagnosis.
+        last = None
+
+        for attempt in range(self.read_attempts):
+            try:
+                return box.compute()
+            except Exception as exc:  # noqa: BLE001 - re-raised unless transient
+                if not is_retriable(exc):
+                    raise
+
+                last = exc
+
+                if attempt + 1 < self.read_attempts:
+                    time.sleep(self.read_backoff * (2 ** attempt))
+
+        raise RuntimeError(
+            f"read failed after {self.read_attempts} transient errors "
+            f"({type(last).__name__}: {last})"
+        ) from last
 
     def run(self, file_path, lower_bound, upper_bound):
         """

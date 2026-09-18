@@ -1,6 +1,8 @@
 import json
 import shutil
 import tempfile
+import contextlib
+import io
 import unittest
 
 import numpy as np
@@ -151,6 +153,8 @@ class TestPhaseCorrelationMatching(unittest.TestCase):
             "exclusion_radius": stage.exclusion_radius, "max_shift": stage.max_shift,
             "dsxy": stage.dsxy, "dsz": stage.dsz, "input_type": stage.input_type,
             "image_file_prefix": stage.image_file_prefix,
+            "source_axes": stage.source_axes, "log_transform": stage.log_transform,
+            "storage_options": stage.storage_options,
         }
 
     def correlate(self, stage):
@@ -183,6 +187,53 @@ class TestPhaseCorrelationMatching(unittest.TestCase):
             np.testing.assert_allclose(
                 np.rint(cutout["shift"]).astype(int), expected, atol=1
             )
+
+    def test_window_mode_recovers_the_layout_error(self):
+        """
+        cutout_mode="window": same fixture, same true layout error, but through the
+        template-in-window geometry instead of the symmetric +-half search. Both must
+        agree, since they are measuring the same physical displacement.
+        """
+        result, _data_global = self.correlate(
+            self.stage(cutout_mode="window", cutout_size=(24, 24, 16),
+                      grid_counts=(2, 2, 2), max_shift=(16, 16, 12))
+        )
+
+        self.assertIsNone(result["error"])
+        accepted = [c for c in result["cutouts"] if c["shift"] is not None]
+        self.assertGreater(len(accepted), 0, f"nothing accepted: {result['cutouts']}")
+
+        expected = TRUE_OFFSET - LAYOUT_OFFSET
+
+        for cutout in accepted:
+            np.testing.assert_allclose(
+                np.rint(cutout["shift"]).astype(int), expected, atol=1
+            )
+
+    def test_window_mode_boxes_are_not_the_same_size(self):
+        """
+        The whole point of the mode: box_a (window) is larger than box_b (template),
+        unlike grid/single mode where they are always identical.
+        """
+        from Rhapso.matching.overlap_cutouts import OverlapCutouts
+        from Rhapso.matching.phase_correlation import PhaseCorrelation
+
+        data_global, view_registrations, view_a, view_b = self.fixtures()
+        stage = self.stage(cutout_mode="window", cutout_size=(24, 24, 16),
+                           grid_counts=(2, 2, 2), max_shift=(16, 16, 12))
+        matrix_a = stage.compose_matrix(view_registrations, view_a)
+        matrix_b = stage.compose_matrix(view_registrations, view_b)
+
+        cutter = OverlapCutouts(
+            cutout_mode="window", cutout_size=(24, 24, 16), grid_counts=(2, 2, 2),
+            search_margin=(16, 16, 12),
+        )
+        boxes = cutter.run(matrix_a, TILE_SIZE, matrix_b, TILE_SIZE)
+
+        self.assertGreater(len(boxes), 0)
+        for box in boxes:
+            (wlo, whi), (tlo, thi) = box["box_a"], box["box_b"]
+            self.assertTrue(np.all(whi - wlo + 1 > thi - tlo + 1))
 
     def test_edge_margin_excludes_scan_flyback(self):
         """
@@ -346,3 +397,57 @@ class TestPhaseCorrelationMatching(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestCoplanarWarning(unittest.TestCase):
+    """
+    Coplanar correspondences let a 3D rigid fit rotate freely out of the plane, so the
+    solver can converge to a mirrored layout. On the real PS-OCT mosaic that produced a
+    solve with x and z both negated and RMS 298 px, from matching that reported 146 of
+    152 cutouts accepted -- nothing upstream looked wrong.
+    """
+
+    @staticmethod
+    def results(z_values):
+        """One pair record whose accepted cutouts sit on the given z planes."""
+        cutouts = [
+            {"view_a": "(tpId=0, setupId=0)", "view_b": "(tpId=0, setupId=1)",
+             "center_a": [x * 100.0, y * 100.0, z],
+             "center_b": [x * 100.0, y * 100.0, z],
+             "peak": 0.9, "peak_ratio": 2.0, "edge_distance": 5, "reason": None,
+             "shift": [0.0, 0.0, 0.0],
+             "point_a": [x * 100.0, y * 100.0, z],
+             "point_b": [x * 100.0, y * 100.0, z]}
+            for x in (0, 1, 2) for y in (0, 1, 2) for z in z_values
+        ]
+
+        return [{"error": None, "cutouts": cutouts}]
+
+    def warning_for(self, z_values, match_type="rigid"):
+        stage = PhaseCorrelationMatching("x.xml", "out", "zarr", "", match_type=match_type)
+        buffer = io.StringIO()
+
+        with contextlib.redirect_stdout(buffer):
+            stage.assemble(self.results(z_values), {})
+
+        return buffer.getvalue()
+
+    def test_single_z_plane_warns(self):
+        output = self.warning_for([50.0])
+
+        self.assertIn("coplanar", output)
+        self.assertIn("2 cutouts along every", output)
+
+    def test_single_z_plane_does_not_warn_for_translation(self):
+        """
+        Translation has no rotational degrees of freedom to leave unconstrained, so
+        coplanar cutouts are not a problem for it -- the warning would be a correct but
+        irrelevant false alarm for exactly the config (fewer, coplanar cutouts) that a
+        translation-only solve is meant to make workable.
+        """
+        output = self.warning_for([50.0], match_type="translation")
+
+        self.assertNotIn("coplanar", output)
+
+    def test_two_z_planes_do_not_warn(self):
+        self.assertNotIn("coplanar", self.warning_for([20.0, 140.0]))

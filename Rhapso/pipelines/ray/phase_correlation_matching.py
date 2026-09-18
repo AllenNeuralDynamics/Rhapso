@@ -43,7 +43,8 @@ class PhaseCorrelationMatching:
                  peak_mode="centroid", centroid_radius=2, min_peak=0.15,
                  min_peak_ratio=1.25, exclusion_radius=3, max_shift=(64, 64, 32),
                  dsxy=1, dsz=1, min_matches_per_pair=1, qc_csv_path=None,
-                 source_axes="tczyx", log_transform=False, storage_options=None):
+                 source_axes="tczyx", log_transform=False, storage_options=None,
+                 max_concurrency=4):
         self.xml_input_path = xml_input_path
         self.n5_output_path = n5_output_path
         self.input_type = input_type
@@ -72,6 +73,7 @@ class PhaseCorrelationMatching:
         self.source_axes = source_axes
         self.log_transform = log_transform
         self.storage_options = storage_options
+        self.max_concurrency = int(max_concurrency)
 
     # ------------------------------------------------------------------
     def compose_matrix(self, view_registrations, view):
@@ -174,15 +176,35 @@ class PhaseCorrelationMatching:
             except Exception as exc:  # noqa: BLE001 - reported, not raised
                 return {"error": f"{view_a_str} / {view_b_str}: {exc}", "cutouts": []}
 
-        futures = [
-            correlate_pair.remote(
-                view_a, view_b, view_a_str, view_b_str, settings,
-                data_global, view_registrations,
-            )
-            for view_a, view_b, view_a_str, view_b_str, _label in process_pairs
-        ]
+        # Bounded fan-out. Ray schedules greedily -- one task per CPU by default -- and
+        # the existing matcher submits every pair at once. Each task here pulls whole
+        # multi-MB chunks from an object store, so an unbounded stampede exhausts
+        # connections and the reads start failing. The README's own Ray tip says to
+        # throttle explicitly; this does.
+        pending = list(process_pairs)
+        futures = []
+        results = []
 
-        results = ray.get(futures)
+        while pending or futures:
+            while pending and len(futures) < self.max_concurrency:
+                view_a, view_b, view_a_str, view_b_str, _label = pending.pop(0)
+                futures.append(
+                    correlate_pair.remote(
+                        view_a, view_b, view_a_str, view_b_str, settings,
+                        data_global, view_registrations,
+                    )
+                )
+
+            done, futures = ray.wait(futures, num_returns=1)
+            results.extend(ray.get(done))
+
+            # Every pair, not every fifth: these tasks are network-bound and can take
+            # minutes each, and a progress line that only appears every fifth completion
+            # is indistinguishable from a hang.
+            last = results[-1] if results else {}
+            note = f" [{len(last.get('cutouts', []))} cutouts]" if last else ""
+            print(f"  correlated {len(results)}/{len(process_pairs)} pairs{note}",
+                  flush=True)
 
         return self.assemble(results, data_global)
 
@@ -207,6 +229,12 @@ class PhaseCorrelationMatching:
             grid_counts=settings["grid_counts"],
             max_cutout=settings["max_cutout"],
             edge_margin=settings["edge_margin"],
+            # only consulted for cutout_mode="window": the window is sized to keep the
+            # template fully contained anywhere within this many full-res voxels of its
+            # predicted position, which is exactly the range correlate_template's own
+            # max_shift bound will search -- so this reuses max_shift rather than
+            # introducing a second knob a caller would have to keep in sync by hand.
+            search_margin=settings["max_shift"],
         )
         boxes = cutter.run(matrix_a, size_a, matrix_b, size_b)
 
@@ -251,30 +279,54 @@ class PhaseCorrelationMatching:
             ).astype(int),
         )
 
+        is_window_mode = settings["cutout_mode"] == "window"
         accepted = []
 
         for box in boxes:
-            a_lower, _a_upper = box["box_a"]
-            b_lower, _b_upper = box["box_b"]
-
-            # Derive both downsampled boxes from one shared size rather than dividing
-            # each box independently, so the two volumes are guaranteed the same shape
-            # even when the tiles' origins land on different sides of a grid line.
-            ds_size = np.maximum(np.rint(box["size"] / factors), 1).astype(np.int64)
+            a_lower, a_upper = box["box_a"]
+            b_lower, b_upper = box["box_b"]
             ds_lower_a = np.floor(a_lower / factors).astype(np.int64)
             ds_lower_b = np.floor(b_lower / factors).astype(np.int64)
 
-            volume_a = reader.read_box(stack_a, ds_lower_a, ds_lower_a + ds_size - 1)
-            volume_b = reader.read_box(stack_b, ds_lower_b, ds_lower_b + ds_size - 1)
+            if is_window_mode:
+                # window and template are different sizes by design, so each side's
+                # downsampled extent is derived from its OWN bounds rather than from one
+                # shared "size" -- there is nothing to keep consistent between them here,
+                # unlike the symmetric modes where box_a and box_b describe the same
+                # physical region and must therefore round to the same shape.
+                ds_size_a = np.maximum(np.rint((a_upper - a_lower + 1) / factors), 1).astype(np.int64)
+                ds_size_b = np.maximum(np.rint((b_upper - b_lower + 1) / factors), 1).astype(np.int64)
+            else:
+                # Derive both downsampled boxes from one shared size rather than
+                # dividing each box independently, so the two volumes are guaranteed the
+                # same shape even when the tiles' origins land on different sides of a
+                # grid line.
+                ds_size_a = ds_size_b = np.maximum(
+                    np.rint(box["size"] / factors), 1
+                ).astype(np.int64)
 
-            if volume_a.shape != volume_b.shape:
-                # a box clipped at a tile edge; nothing to salvage
-                continue
+            volume_a = reader.read_box(stack_a, ds_lower_a, ds_lower_a + ds_size_a - 1)
+            volume_b = reader.read_box(stack_b, ds_lower_b, ds_lower_b + ds_size_b - 1)
 
-            # correlation axes are zyx, the geometry is xyz
-            shift_zyx, quality = correlator.correlate(
-                volume_a.transpose(2, 1, 0), volume_b.transpose(2, 1, 0)
-            )
+            if is_window_mode:
+                if np.any(np.asarray(volume_a.shape) < np.asarray(volume_b.shape)):
+                    # clipped at a tile edge until the template no longer fits inside
+                    # the window; nothing to salvage
+                    continue
+
+                # correlation axes are zyx, the geometry is xyz
+                origin_zyx = (np.asarray(box["origin"], dtype=float) / factors)[::-1]
+                shift_zyx, quality = correlator.correlate_template(
+                    volume_a.transpose(2, 1, 0), volume_b.transpose(2, 1, 0), origin_zyx
+                )
+            else:
+                if volume_a.shape != volume_b.shape:
+                    # a box clipped at a tile edge; nothing to salvage
+                    continue
+
+                shift_zyx, quality = correlator.correlate(
+                    volume_a.transpose(2, 1, 0), volume_b.transpose(2, 1, 0)
+                )
 
             record = {
                 "view_a": view_a_str,
@@ -290,15 +342,26 @@ class PhaseCorrelationMatching:
 
             if shift_zyx is not None:
                 shift_xyz = np.asarray(shift_zyx, dtype=float)[::-1]
-
-                # Place the correspondence from the downsampled grid the shift was
-                # actually measured on. Cutout-relative index u in b matches u + m in a,
-                # so with ctr the cutout centre both endpoints follow directly and the
-                # residual between the two tiles' grid offsets cancels.
-                ctr = (ds_size - 1) / 2.0
                 record["shift"] = (shift_xyz * factors).tolist()
-                record["point_a"] = ((ds_lower_a + ctr + shift_xyz) * factors).tolist()
-                record["point_b"] = ((ds_lower_b + ctr) * factors).tolist()
+
+                if is_window_mode:
+                    # point_b is simply the template's own centre; point_a is where that
+                    # centre actually landed in A once the measured correction is
+                    # applied to the position the layout predicted (origin).
+                    origin_xyz = np.asarray(box["origin"], dtype=float) / factors
+                    template_ctr = (ds_size_b - 1) / 2.0
+                    record["point_a"] = (
+                        (ds_lower_a + origin_xyz + shift_xyz + template_ctr) * factors
+                    ).tolist()
+                    record["point_b"] = ((ds_lower_b + template_ctr) * factors).tolist()
+                else:
+                    # Place the correspondence from the downsampled grid the shift was
+                    # actually measured on. Cutout-relative index u in b matches u + m in
+                    # a, so with ctr the cutout centre both endpoints follow directly and
+                    # the residual between the two tiles' grid offsets cancels.
+                    ctr = (ds_size_a - 1) / 2.0
+                    record["point_a"] = ((ds_lower_a + ctr + shift_xyz) * factors).tolist()
+                    record["point_b"] = ((ds_lower_b + ctr) * factors).tolist()
 
             accepted.append(record)
 
@@ -393,6 +456,38 @@ class PhaseCorrelationMatching:
                 "displacement is\n"
                 "         outside the searched box. Increase max_shift and re-run."
             )
+
+        # Coplanar correspondences do not constrain a 3D rigid fit: rotation about the
+        # in-plane axes is free, and the solver can converge to a mirrored layout that
+        # looks converged and is wrong. Cheap to detect, and invisible otherwise.
+        #
+        # This does not apply to a translation-only solve: translation has no rotational
+        # degrees of freedom to leave unconstrained in the first place, so a warning here
+        # would be a correct-but-irrelevant false alarm for exactly the case
+        # (match_type="translation") where fewer, coplanar cutouts per pair are the
+        # right choice, not a problem to avoid.
+        if all_results and self.match_type != "translation":
+            centres = np.array(
+                [np.asarray(row["center_a"], dtype=float)
+                 for row in qc_rows if row["shift"] is not None]
+            )
+
+            if len(centres) >= 4:
+                spread = np.linalg.svd(
+                    centres - centres.mean(axis=0), compute_uv=False
+                )
+                thinnest = float(spread[2] / spread[0]) if spread[0] > 0 else 0.0
+
+                if thinnest < 1e-3:
+                    print(
+                        f"\nWARNING: the accepted correspondences are coplanar "
+                        f"(thinnest/widest extent {thinnest:.2e}).\n"
+                        "         A 3D rigid or affine fit cannot constrain rotation "
+                        "out of that plane, so the\n"
+                        "         solve may converge to a mirrored layout. Use at least "
+                        "2 cutouts along every\n"
+                        "         axis of grid_counts."
+                    )
 
         if not all_results:
             print(
