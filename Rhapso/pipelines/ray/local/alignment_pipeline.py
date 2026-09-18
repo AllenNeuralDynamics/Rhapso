@@ -225,6 +225,7 @@ phase_correlation_matching = PhaseCorrelationMatching(
     min_peak=config.get("pc_min_peak", 0.15),
     min_peak_ratio=config.get("pc_min_peak_ratio", 1.25),
     exclusion_radius=config.get("pc_exclusion_radius", 3),
+    candidate_count=config.get("pc_candidate_count", 5),
     max_shift=config.get("pc_max_shift", [64, 64, 32]),
     dsxy=config.get("pc_dsxy", 1),
     dsz=config.get("pc_dsz", 1),

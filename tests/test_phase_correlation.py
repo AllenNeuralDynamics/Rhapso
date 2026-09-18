@@ -158,12 +158,14 @@ class TestPhaseCorrelation(unittest.TestCase):
     def test_quality_gate_accepts_unambiguous_texture(self):
         """
         The mirror of the ambiguity test: a real match must clear the same gate, otherwise
-        min_peak_ratio would simply reject everything.
+        min_peak_ratio would simply reject everything. Uses method="ncc" because it is
+        the ratio that is under test, and method="phase" reports none -- see
+        TestPhaseCandidates.
         """
         volume = self.textured_volume(seed=7)
         a, b = self.shifted_pair(volume, (3, -1, 2))
 
-        pc = PhaseCorrelation(method="phase", peak_mode="absolute", min_peak=0.2,
+        pc = PhaseCorrelation(method="ncc", peak_mode="absolute", min_peak=0.2,
                               min_peak_ratio=1.5, exclusion_radius=3,
                               max_shift=(12, 12, 12))
         shift, quality = pc.correlate(a, b)
@@ -233,6 +235,18 @@ class TestPhaseCorrelation(unittest.TestCase):
         self.assertEqual(quality["reason"], "flat cutout")
 
     def test_shift_beyond_max_shift_is_rejected(self):
+        """
+        A displacement outside the bound must not be reported.
+
+        For method="phase" this is now caught by the boundary check rather than the
+        post-hoc max_shift gate, because the phase surface is cropped to max_shift before
+        the peak is picked -- so an out-of-range displacement leaves a shoulder on the
+        boundary face, exactly as it does for method="ncc" in
+        test_peak_on_the_search_bound_is_rejected. The message is the more useful of the
+        two, naming max_shift as the thing to raise. The post-hoc gate still guards
+        template mode, where the search region is set by the window rather than the
+        bound.
+        """
         volume = self.textured_volume()
         a, b = self.shifted_pair(volume, (6, 0, 0))
 
@@ -240,7 +254,8 @@ class TestPhaseCorrelation(unittest.TestCase):
         shift, quality = pc.correlate(a, b)
 
         self.assertIsNone(shift)
-        self.assertEqual(quality["reason"], "shift exceeds max_shift")
+        self.assertIn("edge of the search window", quality["reason"])
+        self.assertIn("increase max_shift", quality["reason"])
 
     # ------------------------------------------------------------------
     def test_mismatched_shapes_raise(self):
@@ -266,8 +281,184 @@ class TestPhaseCorrelation(unittest.TestCase):
             PhaseCorrelation(method="phase", peak_mode="nope").correlate(a, b)
 
 
-if __name__ == "__main__":
-    unittest.main()
+class TestPhaseCandidates(unittest.TestCase):
+    """
+    method="phase" locates by phase correlation but scores by a true-overlap NCC.
+
+    The phase peak height decays with shift magnitude even when the shift is exactly
+    right -- mostly because the Hann window is applied in each cutout's own frame, so the
+    two tapers do not co-move with the content -- while localisation stays exact. So the
+    phase surface supplies candidate lags and ncc_at_lag decides between them and
+    supplies the gated number.
+    """
+
+    @staticmethod
+    def big_pair(lag, shape=(140, 140, 140), seed=7):
+        volume = TestPhaseCorrelation.textured_volume(shape=shape, seed=seed)
+        return TestPhaseCorrelation.shifted_pair(volume, lag)
+
+    # ------------------------------------------------------------------
+    def test_ncc_at_lag_matches_the_full_surface(self):
+        """
+        The whole design rests on this: scoring one lag directly must give exactly what
+        the all-lags surface would have given at that lag.
+        """
+        a, b = self.big_pair((5, -3, 2), shape=(90, 90, 90))
+        pc = PhaseCorrelation(method="ncc")
+        pa, pb = pc.prepare(a, False), pc.prepare(b, False)
+
+        half = np.array([10, 10, 10])
+        surface, origin = pc.ncc_surface(pa, pb, half)
+
+        for lag in [(0, 0, 0), (5, -3, 2), (-7, 4, 9), (10, 10, 10)]:
+            expected = float(surface[tuple(np.asarray(lag) + origin)])
+            self.assertAlmostEqual(
+                pc.ncc_at_lag(pa, pb, lag), expected, places=10,
+                msg=f"lag {lag} disagreed with ncc_surface",
+            )
+
+    def test_ncc_at_lag_rejects_a_degenerate_overlap(self):
+        pc = PhaseCorrelation()
+        a = TestPhaseCorrelation.textured_volume(shape=(12, 12, 12))
+        b = TestPhaseCorrelation.textured_volume(shape=(12, 12, 12), seed=2)
+
+        # lag equal to the extent leaves no overlap at all
+        self.assertEqual(pc.ncc_at_lag(a, b, (11, 11, 11)), -1.0)
+        # a flat region has no variance to normalise by
+        self.assertEqual(pc.ncc_at_lag(np.zeros((12, 12, 12)), b, (0, 0, 0)), -1.0)
+
+    # ------------------------------------------------------------------
+    def test_scored_peak_is_an_ncc_not_the_phase_peak(self):
+        """
+        The behaviour the two-stage design exists for. At a lag this large the phase
+        surface's own peak has decayed towards the noise floor, so the old
+        peak-height-as-quality gate threw the cutout away; the NCC over the same overlap
+        is near 1, because the tiles genuinely do match there.
+        """
+        lag = (16, 16, 16)
+        a, b = self.big_pair(lag)
+        pc = PhaseCorrelation(method="phase", peak_mode="absolute",
+                              max_shift=(24, 24, 24))
+
+        # what the phase surface alone thinks of the true lag
+        raw, center = pc.phase_surface(pc.prepare(a, True), pc.prepare(b, True))
+        phase_peak = float(raw[tuple(np.asarray(lag) + center)])
+
+        shift, quality = pc.correlate(a, b)
+
+        self.assertIsNotNone(shift, f"rejected a correct large shift: {quality}")
+        np.testing.assert_array_equal(np.rint(shift).astype(int), np.asarray(lag))
+        self.assertLess(phase_peak, 0.5, "pick a larger lag; phase has not decayed yet")
+        self.assertGreater(
+            quality["peak"], 0.9,
+            f"scored peak {quality['peak']:.3f} looks like the phase peak "
+            f"({phase_peak:.3f}), not an NCC",
+        )
+
+    def test_min_peak_now_means_the_same_for_both_methods(self):
+        """
+        A gate value that is mild for ncc must be mild for phase too. Before scoring by
+        NCC, min_peak=0.5 rejected this pair outright.
+        """
+        lag = (16, 16, 16)
+        a, b = self.big_pair(lag)
+
+        for method in ("phase", "ncc"):
+            pc = PhaseCorrelation(method=method, peak_mode="absolute", min_peak=0.5,
+                                  max_shift=(24, 24, 24))
+            shift, quality = pc.correlate(a, b)
+
+            self.assertIsNotNone(shift, f"{method} rejected at min_peak=0.5: {quality}")
+            np.testing.assert_array_equal(np.rint(shift).astype(int), np.asarray(lag))
+
+    def test_phase_reports_no_ratio_and_the_ratio_gate_cannot_fire(self):
+        """
+        Among peaks drawn from a phase surface the runner-up is either a shoulder of the
+        true peak (NCC nearly identical, ratio ~1) or a noise artifact (NCC ~0, ratio
+        huge), so it measures nothing. It is reported as None and the gate is skipped --
+        here with a threshold no real ratio could ever clear.
+        """
+        a, b = self.big_pair((6, -4, 3))
+        pc = PhaseCorrelation(method="phase", peak_mode="absolute",
+                              min_peak_ratio=1e6, max_shift=(16, 16, 16))
+        shift, quality = pc.correlate(a, b)
+
+        self.assertIsNone(quality["peak_ratio"])
+        self.assertIsNotNone(shift, f"the skipped ratio gate still fired: {quality}")
+
+    def test_ncc_and_template_still_report_a_real_ratio(self):
+        """
+        Regression: dropping the ratio is specific to method="phase". Where the surface
+        IS the score, the runner-up is a comparable NCC and the gate still means
+        something.
+        """
+        a, b = self.big_pair((4, -2, 1), shape=(90, 90, 90))
+        pc = PhaseCorrelation(method="ncc", peak_mode="absolute", max_shift=(10, 10, 10))
+        _shift, quality = pc.correlate(a, b)
+
+        self.assertIsNotNone(quality["peak_ratio"])
+        self.assertGreater(quality["peak_ratio"], 1.0)
+
+    # ------------------------------------------------------------------
+    def test_top_candidates_skips_the_winner_s_own_shoulders(self):
+        surface = np.zeros((21, 21, 21))
+        surface[10, 10, 10] = 1.0
+        surface[11, 10, 10] = 0.95   # a shoulder, inside exclusion_radius
+        surface[3, 16, 5] = 0.8      # a genuinely distinct alignment
+
+        pc = PhaseCorrelation(exclusion_radius=3)
+        picks = pc.top_candidates(surface, 2)
+
+        self.assertEqual(picks[0], (10, 10, 10))
+        self.assertEqual(picks[1], (3, 16, 5))
+
+    def test_top_candidates_runs_out_gracefully(self):
+        pc = PhaseCorrelation(exclusion_radius=5)
+        picks = pc.top_candidates(np.zeros((6, 6, 6)), 10)
+
+        # one pick suppresses the whole surface, so the loop must stop, not error
+        self.assertEqual(len(picks), 1)
+
+    # ------------------------------------------------------------------
+    def test_crop_to_max_shift_bounds_the_search(self):
+        """
+        Unlike ncc_surface, a phase surface covers every lag, so a noise peak far outside
+        the plausible range could win the argmax and max_shift could only reject the
+        cutout afterwards. Cropping first makes the bound a search restriction.
+        """
+        surface = np.zeros((41, 41, 41))
+        center = np.array([20, 20, 20])
+        surface[22, 19, 21] = 0.4    # modest, inside the bound
+        surface[38, 2, 39] = 9.0     # huge, far outside it
+
+        pc = PhaseCorrelation(max_shift=np.array([4, 4, 4]))
+        cropped, origin = pc.crop_to_max_shift(surface, center)
+
+        self.assertEqual(cropped.shape, (9, 9, 9))
+        np.testing.assert_array_equal(origin, [4, 4, 4])
+
+        peak = np.unravel_index(int(np.argmax(cropped)), cropped.shape)
+        np.testing.assert_array_equal(np.asarray(peak) - origin, [2, -1, 1])
+
+    def test_crop_to_max_shift_is_a_noop_without_a_bound(self):
+        surface = np.zeros((11, 11, 11))
+        pc = PhaseCorrelation(max_shift=None)
+        cropped, origin = pc.crop_to_max_shift(surface, np.array([5, 5, 5]))
+
+        self.assertEqual(cropped.shape, surface.shape)
+        np.testing.assert_array_equal(origin, [5, 5, 5])
+
+    def test_crop_clamps_at_the_surface_edge(self):
+        """
+        A bound wider than the surface must clip rather than index out of range, and the
+        origin has to follow the clipped lower corner.
+        """
+        surface = np.zeros((9, 9, 9))
+        pc = PhaseCorrelation(max_shift=np.array([50, 50, 50]))
+        cropped, origin = pc.crop_to_max_shift(surface, np.array([4, 4, 4]))
+
+        self.assertEqual(cropped.shape, surface.shape)
+        np.testing.assert_array_equal(origin, [4, 4, 4])
 
 
 class TestLogTransform(unittest.TestCase):
@@ -426,3 +617,7 @@ class TestTemplateSurface(unittest.TestCase):
 
         self.assertIsNone(shift2)
         self.assertEqual(quality2["reason"], "shift exceeds max_shift")
+
+
+if __name__ == "__main__":
+    unittest.main()

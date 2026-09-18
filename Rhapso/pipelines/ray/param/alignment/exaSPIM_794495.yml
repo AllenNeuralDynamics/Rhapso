@@ -183,9 +183,13 @@ pc_edge_margin: [0, 0, 0]              # xyz voxels trimmed from each tile edge,
                                        # [[0,0,0],[25,0,0]] for low/high side separately
 pc_peak_mode: 'centroid'               # absolute | centroid | quadratic
 pc_centroid_radius: 2
-pc_min_peak: 0.15                      # reject weak correlation
-pc_min_peak_ratio: 1.25                # reject ambiguous / multi-peak
-pc_exclusion_radius: 3                 # radius masked when looking for a runner-up peak
+pc_min_peak: 0.15                      # reject weak correlation. Both methods report
+                                       # this as an NCC over the real overlap
+pc_min_peak_ratio: 1.25                # reject ambiguous / multi-peak. Ignored by
+                                       # pc_method 'phase', which reports no ratio
+pc_candidate_count: 5                  # 'phase' only: distinct phase peaks scored by
+                                       # NCC before one is picked
+pc_exclusion_radius: 3                 # radius masked around a peak before the next
 pc_max_shift: [64, 64, 32]             # xyz voxels, sanity bound
 pc_dsxy: 1
 pc_dsz: 1

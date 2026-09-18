@@ -1,4 +1,6 @@
+import csv
 import json
+import os
 import shutil
 import tempfile
 import contextlib
@@ -8,7 +10,10 @@ import unittest
 import numpy as np
 import pandas as pd
 
-from Rhapso.pipelines.ray.phase_correlation_matching import PhaseCorrelationMatching
+from Rhapso.pipelines.ray.phase_correlation_matching import (
+    PhaseCorrelationMatching,
+    ratio_for_qc,
+)
 
 """
 Integration test for the phase-correlation matching stage.
@@ -451,3 +456,43 @@ class TestCoplanarWarning(unittest.TestCase):
 
     def test_two_z_planes_do_not_warn(self):
         self.assertNotIn("coplanar", self.warning_for([20.0, 140.0]))
+
+
+class TestQcRatioColumn(unittest.TestCase):
+    """
+    method="phase" reports no peak_ratio, because among peaks drawn from a phase surface
+    the runner-up measures nothing (see PhaseCorrelation's module docstring). The QC
+    column has to say "not measured" rather than crash on float(None) or invent a zero,
+    which would read as a rejected-for-ambiguity row.
+    """
+
+    def test_missing_ratio_becomes_nan(self):
+        self.assertTrue(np.isnan(ratio_for_qc(None)))
+
+    def test_a_real_ratio_survives_including_zero(self):
+        self.assertEqual(ratio_for_qc(0.0), 0.0)
+        self.assertEqual(ratio_for_qc(1.25), 1.25)
+        self.assertEqual(ratio_for_qc(np.float64(3.5)), 3.5)
+
+    def test_qc_csv_writes_a_phase_row(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "qc.csv")
+            stage = PhaseCorrelationMatching("x.xml", "out", "zarr", "",
+                                             method="phase", qc_csv_path=path)
+
+            row = {"view_a": "(tpId=0, setupId=0)", "view_b": "(tpId=0, setupId=1)",
+                   "center_a": [1.0, 2.0, 3.0], "center_b": [1.0, 2.0, 3.0],
+                   "peak": 0.97, "peak_ratio": ratio_for_qc(None),
+                   "edge_distance": 4, "reason": None, "shift": [0.5, -0.25, 0.0]}
+
+            with contextlib.redirect_stdout(io.StringIO()):
+                stage.write_qc([row])
+
+            # a real reader, not split(","): the view strings contain commas themselves
+            with open(path, newline="") as handle:
+                header, body = list(csv.reader(handle))[:2]
+
+            columns = dict(zip(header, body))
+            self.assertEqual(columns["Correlation"], "0.97")
+            self.assertEqual(columns["PeakRatio"], "nan")
+            self.assertEqual(columns["Accepted"], "True")

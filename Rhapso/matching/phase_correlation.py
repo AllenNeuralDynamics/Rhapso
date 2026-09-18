@@ -15,14 +15,34 @@ layout the two cutouts already describe the same physical region and m is zero.
 
 Turning that into a correspondence: if the cutouts were taken at tile-local origins a_lo
 and b_lo, then b-local (b_lo + i) and a-local (a_lo + i + m) are the same physical point.
+
+method="phase" locates but does not score. Its peak height collapses with shift
+magnitude even when the shift is exactly right -- measured on 64^3 cutouts, 0.95 at a
+2-voxel lag down to 0.02 at 24 -- because the Hann window is applied in each cutout's own
+frame, so the two tapers do not co-move with the content and the achievable peak is
+capped by the window's self-overlap at that lag (cubed, in 3D). Wrap-around leakage from
+the circular FFT adds to it. None of that says anything about how well the tiles match,
+so the peak is useless as a quality gate, while localisation stays exact out to ~24%
+overlap. So phase correlation is used only as a candidate generator: its strongest few
+distinct peaks are each scored by a real NCC over the true overlap (ncc_at_lag), and the
+best of those wins. quality["peak"] is then an NCC coefficient on the same scale as
+method="ncc", and min_peak means the same thing for both.
+
+peak_ratio is deliberately not reported for method="phase". Among peaks drawn from a
+phase surface the runner-up is either a shoulder of the true peak a few voxels over,
+whose NCC is nearly identical (ratio ~1, rejecting a good match), or a noise-floor
+artifact at an arbitrary lag, whose NCC is ~0 (ratio huge, gate vacuous). It fails in
+both directions, so it is not a measure of ambiguity here and min_peak_ratio is skipped.
 """
 
 
 class PhaseCorrelation:
     def __init__(self, method="phase", window=True, peak_mode="centroid", centroid_radius=2,
                  min_peak=0.0, min_peak_ratio=1.0, exclusion_radius=3, max_shift=None,
-                 log_transform=False, boundary_tolerance=1):
+                 log_transform=False, boundary_tolerance=1, candidate_count=5):
         self.method = method
+        # how many distinct phase peaks to score by NCC; only used by method="phase"
+        self.candidate_count = int(candidate_count)
         self.log_transform = bool(log_transform)
         self.window = window
         self.peak_mode = peak_mode
@@ -152,6 +172,95 @@ class PhaseCorrelation:
         surface[invalid] = -1.0
 
         return surface, half.copy()
+
+    def ncc_at_lag(self, a, b, lag):
+        """
+        NCC over the true overlap at one lag. Expects a and b to have equal shapes.
+
+        ncc_surface needs an FFT because it wants the cross term at every lag at once;
+        at a single lag it is one dot product over the overlap -- ~140x cheaper at a 64^3
+        cutout, and, unlike the surface, independent of the search bound, since the
+        overlap only shrinks as |lag| grows. Returns -1.0 for a lag whose overlap is too
+        small or either side of which is flat, matching ncc_surface's sentinel.
+        """
+        slices_a, slices_b = [], []
+
+        for d, n in zip(np.asarray(lag, dtype=np.int64), a.shape):
+            d = int(d)
+            slices_a.append(slice(max(d, 0), n + min(d, 0)))
+            slices_b.append(slice(max(-d, 0), n - max(d, 0)))
+
+        av = a[tuple(slices_a)]
+        bv = b[tuple(slices_b)]
+        n = av.size
+
+        if n < 8:
+            return -1.0
+
+        sa = av.sum()
+        sb = bv.sum()
+        # einsum rather than (av * bv).sum(): no full-size temporary, and these are
+        # non-contiguous views so ravel/dot would copy them first
+        saa = np.einsum("ijk,ijk->", av, av)
+        sbb = np.einsum("ijk,ijk->", bv, bv)
+        sab = np.einsum("ijk,ijk->", av, bv)
+
+        va = saa - sa * sa / n
+        vb = sbb - sb * sb / n
+
+        if va <= 0.0 or vb <= 0.0:
+            return -1.0
+
+        return float((sab - sa * sb / n) / np.sqrt(va * vb))
+
+    def top_candidates(self, surface, count):
+        """
+        Up to `count` peak indices, taken strongest first with everything inside
+        exclusion_radius suppressed after each pick, so the candidates are distinct
+        alignments rather than several samples of one peak's shoulders.
+        """
+        remaining = np.array(surface, dtype=np.float64)
+        picks = []
+
+        for _ in range(max(int(count), 1)):
+            if not np.any(np.isfinite(remaining)):
+                break
+
+            index = np.unravel_index(int(np.argmax(remaining)), remaining.shape)
+
+            if not np.isfinite(remaining[index]):
+                break
+
+            picks.append(index)
+
+            lo = [max(0, int(p) - self.exclusion_radius) for p in index]
+            hi = [min(int(s), int(p) + self.exclusion_radius + 1)
+                  for p, s in zip(index, remaining.shape)]
+            remaining[lo[0]:hi[0], lo[1]:hi[1], lo[2]:hi[2]] = -np.inf
+
+        return picks
+
+    def crop_to_max_shift(self, surface, center):
+        """
+        Restrict a full correlation surface to the lags max_shift allows, returning the
+        cropped surface and the index within it that means "no shift".
+
+        For method="ncc" the bound is structural -- ncc_surface only ever evaluates the
+        +-half box. A phase surface covers every lag, so without cropping a noise peak
+        far outside the plausible range can win the argmax and max_shift can only throw
+        the cutout away afterwards, losing a measurement that was fine inside the bound.
+        Cropping first makes the bound a search restriction, and makes edge_distance mean
+        "how close to the bound" here too.
+        """
+        if self.max_shift is None:
+            return surface, np.asarray(center, dtype=np.int64)
+
+        center = np.asarray(center, dtype=np.int64)
+        lo = np.maximum(0, center - self.max_shift)
+        hi = np.minimum(np.asarray(surface.shape, dtype=np.int64),
+                        center + self.max_shift + 1)
+
+        return surface[lo[0]:hi[0], lo[1]:hi[1], lo[2]:hi[2]], center - lo
 
     def span_arrays(self, half, n):
         """
@@ -337,19 +446,26 @@ class PhaseCorrelation:
         )
 
     # ------------------------------------------------------------------
-    def _finish(self, surface, origin, quality):
+    def _finish(self, surface, origin, quality, peak_index=None):
         """
         Shared tail for every correlation method: locate the peak, gate it, refine it,
         and turn it into a shift relative to `origin` -- the surface index that means
         "no shift". `origin` is `center` for phase_surface/ncc_surface (the middle of a
         symmetric +-half search) and the window-local predicted template position for
         template_surface; the arithmetic here does not care which.
-        """
-        peak_index = np.unravel_index(int(np.argmax(surface)), surface.shape)
-        peak_value = float(surface[peak_index])
 
-        quality["peak"] = peak_value
-        quality["peak_ratio"] = self.peak_ratio(surface, peak_index, peak_value)
+        peak_index defaults to the surface's own argmax, scored by its surface value --
+        right wherever the surface is itself the quality measure (ncc_surface,
+        template_surface). The phase path instead picks among candidates by a separate
+        NCC score, so it passes its winner in with quality["peak"] already set and
+        quality["peak_ratio"] left None, which skips the ratio gate.
+        """
+        if peak_index is None:
+            peak_index = np.unravel_index(int(np.argmax(surface)), surface.shape)
+            quality["peak"] = float(surface[peak_index])
+            quality["peak_ratio"] = self.peak_ratio(
+                surface, peak_index, quality["peak"]
+            )
 
         # How far the peak sits from the edge of the searched region. For ncc/template
         # that region IS the search bound (max_shift, or the window minus the template),
@@ -360,7 +476,7 @@ class PhaseCorrelation:
                 for p, s in zip(peak_index, surface.shape))
         )
 
-        if peak_value < self.min_peak:
+        if quality["peak"] < self.min_peak:
             quality["reason"] = "peak below min_peak"
             return None, quality
 
@@ -375,7 +491,8 @@ class PhaseCorrelation:
             )
             return None, quality
 
-        if quality["peak_ratio"] < self.min_peak_ratio:
+        if (quality["peak_ratio"] is not None
+                and quality["peak_ratio"] < self.min_peak_ratio):
             quality["reason"] = "ambiguous peak, ratio below min_peak_ratio"
             return None, quality
 
@@ -432,11 +549,7 @@ class PhaseCorrelation:
             return None, quality
 
         if self.method == "phase":
-            # windowing is a phase-correlation device; it would bias the NCC
-            # normalisation, so it is deliberately not applied there
-            surface, center = self.phase_surface(
-                self.prepare(a, self.window), self.prepare(b, self.window)
-            )
+            return self.correlate_phase_candidates(a, b, quality)
         elif self.method == "ncc":
             half = (
                 np.asarray(a.shape, dtype=np.int64) // 4
@@ -450,6 +563,53 @@ class PhaseCorrelation:
             raise ValueError(f"unknown method {self.method!r}, expected 'phase' or 'ncc'")
 
         return self._finish(surface, center, quality)
+
+    def correlate_phase_candidates(self, a, b, quality):
+        """
+        The method="phase" path: locate by phase correlation, score by NCC.
+
+        Phase correlation contributes candidate lags -- it is sharp, amplitude-invariant
+        and localises correctly far past the point where its own peak height has decayed
+        into the noise floor -- and a true-overlap NCC decides between them and supplies
+        the number the quality gate acts on. See the module docstring for why the phase
+        peak cannot be that number, and why no peak_ratio is reported.
+
+        Cheaper than method="ncc" despite the extra pass, because one FFT covers every
+        lag and only a handful get normalised: ~5.8 ms against 23 ms at a 64^3 cutout
+        with max_shift 20, and the gap widens with the bound, since the candidate scoring
+        cost does not depend on it at all.
+        """
+        surface, center = self.phase_surface(
+            self.prepare(a, self.window), self.prepare(b, self.window)
+        )
+        surface, origin = self.crop_to_max_shift(surface, center)
+
+        candidates = self.top_candidates(surface, self.candidate_count)
+
+        if not candidates:
+            quality["reason"] = "no phase peak inside max_shift"
+            return None, quality
+
+        # scored on unwindowed data: the taper would bias the NCC normalisation, the
+        # same reason method="ncc" never windows
+        scoring_a = self.prepare(a, False)
+        scoring_b = self.prepare(b, False)
+
+        best_index = None
+        best_score = -np.inf
+
+        for index in candidates:
+            lag = np.asarray(index, dtype=np.int64) - origin
+            score = self.ncc_at_lag(scoring_a, scoring_b, lag)
+
+            if score > best_score:
+                best_score = score
+                best_index = index
+
+        quality["peak"] = float(best_score)
+        quality["peak_ratio"] = None
+
+        return self._finish(surface, origin, quality, peak_index=best_index)
 
     def correlate_template(self, window_volume, template_volume, origin):
         """

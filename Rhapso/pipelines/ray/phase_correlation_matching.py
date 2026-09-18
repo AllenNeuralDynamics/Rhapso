@@ -34,6 +34,15 @@ Coordinate spaces, which are the easy thing to get wrong here:
 """
 
 
+def ratio_for_qc(ratio):
+    """
+    peak_ratio as a CSV-friendly float. method="phase" reports None -- it has no
+    meaningful ratio to give (see PhaseCorrelation's module docstring) -- which becomes
+    nan so the column reads as "not measured" rather than as a real low ratio.
+    """
+    return np.nan if ratio is None else float(ratio)
+
+
 class PhaseCorrelationMatching:
     def __init__(self, xml_input_path, n5_output_path, input_type, image_file_prefix,
                  match_type="rigid", label="phasecorr", method="phase", window=True,
@@ -42,6 +51,7 @@ class PhaseCorrelationMatching:
                  max_cutout=(512, 512, 256), edge_margin=(0, 0, 0),
                  peak_mode="centroid", centroid_radius=2, min_peak=0.15,
                  min_peak_ratio=1.25, exclusion_radius=3, max_shift=(64, 64, 32),
+                 candidate_count=5,
                  dsxy=1, dsz=1, min_matches_per_pair=1, qc_csv_path=None,
                  source_axes="tczyx", log_transform=False, storage_options=None,
                  max_concurrency=4):
@@ -66,6 +76,7 @@ class PhaseCorrelationMatching:
         self.min_peak_ratio = min_peak_ratio
         self.exclusion_radius = exclusion_radius
         self.max_shift = max_shift
+        self.candidate_count = int(candidate_count)
         self.dsxy = int(dsxy)
         self.dsz = int(dsz)
         self.min_matches_per_pair = int(min_matches_per_pair)
@@ -149,6 +160,7 @@ class PhaseCorrelationMatching:
             "min_peak_ratio": self.min_peak_ratio,
             "exclusion_radius": self.exclusion_radius,
             "max_shift": self.max_shift,
+            "candidate_count": self.candidate_count,
             "dsxy": self.dsxy,
             "dsz": self.dsz,
             "input_type": self.input_type,
@@ -267,6 +279,7 @@ class PhaseCorrelationMatching:
             min_peak=settings["min_peak"],
             min_peak_ratio=settings["min_peak_ratio"],
             exclusion_radius=settings["exclusion_radius"],
+            candidate_count=settings.get("candidate_count", 5),
             log_transform=settings.get("log_transform", False),
             # max_shift is configured in xyz full-res but the correlation works in
             # downsampled zyx, so convert
@@ -334,7 +347,9 @@ class PhaseCorrelationMatching:
                 "center_a": box["center_a"].tolist(),
                 "center_b": box["center_b"].tolist(),
                 "peak": float(quality.get("peak", 0.0)),
-                "peak_ratio": float(quality.get("peak_ratio", 0.0)),
+                # method="phase" reports no ratio at all; nan rather than a made-up
+                # number, so the QC column reads as "not measured"
+                "peak_ratio": ratio_for_qc(quality.get("peak_ratio")),
                 "edge_distance": int(quality.get("edge_distance", -1)),
                 "reason": quality.get("reason"),
                 "shift": None,
