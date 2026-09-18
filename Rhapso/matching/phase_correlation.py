@@ -98,10 +98,17 @@ class PhaseCorrelation:
         """
         Normalised cross-correlation over the true overlap at every lag in the +-half box.
 
-        One FFT gives the numerator for all lags at once; the per-lag means and variances
-        come from 3-D prefix sums, so each lag costs O(1) rather than re-summing the
-        overlap. Normalising over the actual overlap is what keeps the score comparable
-        between lags instead of rewarding whichever lag happens to compare fewer voxels.
+        One FFT gives the numerator for all lags at once. The per-lag means and variances
+        come from 3-D prefix sums; unlike template_surface's fixed-size sliding window,
+        here the compared overlap shrinks as |lag| grows (span()/span_arrays()), so the
+        box at each lag has a different size and the simple slice-and-subtract trick
+        (sliding_box_sums) doesn't apply. Instead, every lag's box is gathered at once:
+        since each axis's box boundaries depend only on that axis's own lag component,
+        span_arrays() builds one boundary array per axis and gather_box_all() evaluates
+        the 8-corner inclusion-exclusion formula for all (dz, dy, dx) simultaneously via
+        broadcast fancy indexing -- no Python loop over lags. Normalising over the actual
+        overlap is what keeps the score comparable between lags instead of rewarding
+        whichever lag happens to compare fewer voxels.
         """
         shape = np.asarray(a.shape, dtype=np.int64)
         half = np.minimum(np.asarray(half, dtype=np.int64), shape - 1)
@@ -114,37 +121,65 @@ class PhaseCorrelation:
         pa, paa = self.prefix_sums(a), self.prefix_sums(a * a)
         pb, pbb = self.prefix_sums(b), self.prefix_sums(b * b)
 
-        dims = [int(2 * h + 1) for h in half]
-        surface = np.full(dims, -1.0, dtype=np.float64)
+        az0, az1, bz0, bz1, dz = self.span_arrays(int(half[0]), int(shape[0]))
+        ay0, ay1, by0, by1, dy = self.span_arrays(int(half[1]), int(shape[1]))
+        ax0, ax1, bx0, bx1, dx = self.span_arrays(int(half[2]), int(shape[2]))
 
-        for iz, dz in enumerate(range(-int(half[0]), int(half[0]) + 1)):
-            az0, az1, bz0, bz1 = self.span(dz, int(shape[0]))
-            for iy, dy in enumerate(range(-int(half[1]), int(half[1]) + 1)):
-                ay0, ay1, by0, by1 = self.span(dy, int(shape[1]))
-                for ix, dx in enumerate(range(-int(half[2]), int(half[2]) + 1)):
-                    ax0, ax1, bx0, bx1 = self.span(dx, int(shape[2]))
+        sa = self.gather_box_all(pa, az0, az1, ay0, ay1, ax0, ax1)
+        saa = self.gather_box_all(paa, az0, az1, ay0, ay1, ax0, ax1)
+        sb = self.gather_box_all(pb, bz0, bz1, by0, by1, bx0, bx1)
+        sbb = self.gather_box_all(pbb, bz0, bz1, by0, by1, bx0, bx1)
 
-                    n = (az1 - az0) * (ay1 - ay0) * (ax1 - ax0)
+        n = (
+            (az1 - az0).astype(np.float64)[:, None, None]
+            * (ay1 - ay0).astype(np.float64)[None, :, None]
+            * (ax1 - ax0).astype(np.float64)[None, None, :]
+        )
 
-                    if n < 8:
-                        continue
+        va = saa - sa * sa / n
+        vb = sbb - sb * sb / n
 
-                    sa = self.box(pa, az0, az1, ay0, ay1, ax0, ax1)
-                    saa = self.box(paa, az0, az1, ay0, ay1, ax0, ax1)
-                    sb = self.box(pb, bz0, bz1, by0, by1, bx0, bx1)
-                    sbb = self.box(pbb, bz0, bz1, by0, by1, bx0, bx1)
+        # numerator index: lag m of sum_i a[i + m] b[i] lives at m + shape - 1
+        zi = (dz + int(shape[0]) - 1)[:, None, None]
+        yi = (dy + int(shape[1]) - 1)[None, :, None]
+        xi = (dx + int(shape[2]) - 1)[None, None, :]
+        sab = full[zi, yi, xi]
 
-                    va = saa - sa * sa / n
-                    vb = sbb - sb * sb / n
+        with np.errstate(invalid="ignore", divide="ignore"):
+            surface = (sab - sa * sb / n) / np.sqrt(va * vb)
 
-                    if va <= 0.0 or vb <= 0.0:
-                        continue
-
-                    # numerator index: lag m of sum_i a[i + m] b[i] lives at m + shape - 1
-                    sab = full[dz + int(shape[0]) - 1, dy + int(shape[1]) - 1, dx + int(shape[2]) - 1]
-                    surface[iz, iy, ix] = (sab - sa * sb / n) / np.sqrt(va * vb)
+        invalid = (n < 8) | (va <= 0.0) | (vb <= 0.0) | ~np.isfinite(surface)
+        surface[invalid] = -1.0
 
         return surface, half.copy()
+
+    def span_arrays(self, half, n):
+        """
+        Vectorised span(): the a/b overlap extents for every lag in -half..+half at once,
+        one boundary array per side plus the lag values themselves.
+        """
+        d = np.arange(-half, half + 1, dtype=np.int64)
+        a0 = np.maximum(d, 0)
+        a1 = n + np.minimum(d, 0)
+        b0 = np.maximum(-d, 0)
+        b1 = n - np.maximum(d, 0)
+
+        return a0, a1, b0, b1, d
+
+    def gather_box_all(self, p, z0, z1, y0, y1, x0, x1):
+        """
+        box(), evaluated for every combination of the given per-axis boundary arrays at
+        once. z0/z1, y0/y1 and x0/x1 need not have the same length -- they broadcast
+        against each other, so the result has shape (len(z0), len(y0), len(x0)).
+        """
+        Z0, Z1 = z0[:, None, None], z1[:, None, None]
+        Y0, Y1 = y0[None, :, None], y1[None, :, None]
+        X0, X1 = x0[None, None, :], x1[None, None, :]
+
+        return (
+            p[Z1, Y1, X1] - p[Z0, Y1, X1] - p[Z1, Y0, X1] - p[Z1, Y1, X0]
+            + p[Z0, Y0, X1] + p[Z0, Y1, X0] + p[Z1, Y0, X0] - p[Z0, Y0, X0]
+        )
 
     def prefix_sums(self, v):
         """
@@ -155,34 +190,12 @@ class PhaseCorrelation:
 
         return p
 
-    def box(self, p, z0, z1, y0, y1, x0, x1):
-        """
-        Sum over v[z0:z1, y0:y1, x0:x1] from prefix sums, in constant time.
-        """
-        return (
-            p[z1, y1, x1]
-            - p[z0, y1, x1] - p[z1, y0, x1] - p[z1, y1, x0]
-            + p[z0, y0, x1] + p[z0, y1, x0] + p[z1, y0, x0]
-            - p[z0, y0, x0]
-        )
-
-    def span(self, d, n):
-        """
-        Overlap extents in a and in b for lag d, i.e. the index pair matching a[i + d]
-        with b[i].
-        """
-        if d >= 0:
-            return d, n, 0, n - d
-
-        return 0, n + d, -d, n
-
     def sliding_box_sums(self, prefix, shape):
         """
         Sum over every box of `shape` fully contained in a prefix-summed volume, all at
-        once -- the many-positions-at-once counterpart to `box`, needed where every
-        candidate position is scored (template_surface) rather than one lag at a time
-        (ncc_surface's loop, whose per-lag overlap size varies and so cannot be
-        vectorised the same way).
+        once -- valid only because the box has the same size at every position
+        (template_surface's fixed template). ncc_surface's per-lag overlap size varies
+        instead, so it uses gather_box_all() rather than this slice-and-subtract trick.
         """
         dz, dy, dx = shape
 
