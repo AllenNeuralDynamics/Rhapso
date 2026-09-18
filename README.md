@@ -366,10 +366,22 @@ texture rather than localisable blobs. It measures a displacement in every overl
 FFT and writes the results as ordinary point correspondences, so the solver and fusion
 stages are unchanged. Set `use_phase_correlation: true` in the param file.
 
+Both `pc_method` values report `pc_min_peak` on the same scale, an NCC coefficient over
+the real overlap, so the gate means the same thing either way. They differ in how the lag
+is found: `ncc` scores every lag in the `pc_max_shift` box, while `phase` takes the
+strongest few peaks of a whitened FFT surface and scores only those. `phase` is the
+cheaper of the two, and its cost does not grow with `pc_max_shift`.
+
+`phase` reports no peak ratio and ignores `pc_min_peak_ratio`. A phase surface's peak
+height falls off with shift magnitude even when the shift is exactly right, so its
+runner-up is either a shoulder of the true peak (nearly the same NCC, so the ratio
+rejects good matches) or a noise artifact (near-zero NCC, so the ratio passes anything).
+Use `pc_min_peak` to gate `phase`, and `pc_method: ncc` if you need ambiguity rejection.
+
 ```
 | Parameter                 | Feature / step   | What it does                                                        | Example range        |
 | :------------------------ | :--------------- | :------------------------------------------------------------------ | :------------------- |
-| `pc_method`               | Correlation      | `phase` whitens magnitude for a sharp peak; `ncc` gives a [-1,1] score | phase, ncc         |
+| `pc_method`               | Correlation      | `phase` locates by whitened FFT then scores by NCC; `ncc` scores every lag directly | phase, ncc         |
 | `pc_window`               | Correlation      | Hann window before the FFT, suppressing wrap-around edge energy      | true / false         |
 | `pc_channel_mode`         | Channel handling | `single` one channel, `mean` average, `magnitude` root-sum-of-squares | single, mean, magnitude |
 | `pc_channel`              | Channel handling | Which channel, when `pc_channel_mode` is `single`                    | 0 - N                |
@@ -380,9 +392,10 @@ stages are unchanged. Set `use_phase_correlation: true` in the param file.
 | `pc_edge_margin`          | Masking          | Voxels trimmed from each tile edge; `[[0,0,0],[25,0,0]]` for low/high | [0,0,0] - [32,0,0]   |
 | `pc_peak_mode`            | Peak refinement  | `absolute` argmax, `centroid` weighted mean, `quadratic` Newton step | absolute, centroid, quadratic |
 | `pc_centroid_radius`      | Peak refinement  | Window radius for the weighted centroid                              | 1 - 4                |
-| `pc_min_peak`             | Quality gate     | Reject correlations weaker than this                                 | 0.05 - 0.4           |
-| `pc_min_peak_ratio`       | Quality gate     | Reject when a runner-up peak is comparable, i.e. ambiguous           | 1.1 - 2.0            |
-| `pc_exclusion_radius`     | Quality gate     | Radius masked around the peak when looking for the runner-up         | 2 - 5                |
+| `pc_min_peak`             | Quality gate     | Reject correlations weaker than this. An NCC coefficient for both methods | 0.05 - 0.4        |
+| `pc_min_peak_ratio`       | Quality gate     | Reject when a runner-up peak is comparable, i.e. ambiguous. Ignored by `phase` | 1.1 - 2.0     |
+| `pc_exclusion_radius`     | Quality gate     | Radius masked around a peak before looking for the next one          | 2 - 5                |
+| `pc_candidate_count`      | Correlation      | `phase` only: distinct phase peaks to score by NCC before picking one | 3 - 10              |
 | `pc_max_shift`            | Quality gate     | Reject shifts beyond this, in xyz voxels                             | [32,32,16] - [128,128,64] |
 | `pc_dsxy` / `pc_dsz`      | Optimization     | Downsampling used for the correlation reads                          | 1, 2, 4              |
 | `pc_min_matches_per_pair` | Graph pruning    | Drop a tile pair contributing fewer matches than this                | 1 - 4                |
