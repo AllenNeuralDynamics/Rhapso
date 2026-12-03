@@ -153,7 +153,7 @@ On Windows, use the PowerShell environment creation and activation commands show
 
 Rhapso is driven by **pipeline scripts**.
 
-- Each pipeline script has at minimum an associated **param file** (e.g. in `Rhapso/pipelines/ray/param/`).
+- Each pipeline script requires an associated **xml and param file** (e.g. in `Rhapso/pipelines/ray/param/`).
 - If you are running on a cluster, you’ll also have a **Ray cluster config** (e.g. in `Rhapso/pipelines/ray/aws/config/`).
 
 A good way to get started:
@@ -169,14 +169,17 @@ A good way to get started:
    Update the `with open("...param.yml")` line so it reads your own parameter YAML.
    - [Run Locally w/ Ray](#run-locally-with-ray)
 
+4. **Generate your xml file**  
+   The XML file is how we define your input data. If you need to generate one, we have an example XML generator for zarr inputs at `Rhapso/util/generate_xml.py`.
+
 5. **(Optional) Point it to your cluster config**  
    If you’re using AWS/Ray, update the cluster config path.
    - [Run on AWS Cluster w/ Ray](#run-on-aws-cluster-with-ray)
 
-5. **Edit the params to match your dataset**  
+6. **Edit the params to match your dataset**  
    Paths, downsampling, thresholds, matching/solver settings, etc.
 
-6. **Run the pipeline**  
+7. **Run the pipeline**  
    The pipeline script will call the Rhapso components (detection, matching, solver, fusion) in the order defined in the script using the parameters you configured.
 
 ---
