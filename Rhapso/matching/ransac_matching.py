@@ -6,6 +6,7 @@ import zarr
 from bioio import BioImage
 import bioio_tifffile
 import dask.array as da
+from scipy.spatial import cKDTree
 import s3fs
 import copy
 import re
@@ -44,6 +45,7 @@ class RansacMatching:
         self.input_type = input_type
         self.image_file_prefix = image_file_prefix
         self.ransac_sample_size = ransac_sample_size
+        self.min_corr = 0.65 if self.match_type == "split-affine" else 0.4
     
     def filter_inliers(self, candidates, initial_model):
         max_trust = 4.0
@@ -228,30 +230,226 @@ class RansacMatching:
             return (1.0 - w) * affine_model + w * rigid_model
 
         raise SystemExit(f"Unsupported match type: {self.match_type}")
+    
+    def valid_model_with_context(self, model):
+        if (
+            model is None
+            or model.shape != (4, 4)
+            or not np.all(np.isfinite(model))
+        ):
+            return False
+
+        linear = model[:3, :3]
+
+        if self.match_type == "rigid":
+            return (
+                np.allclose(
+                    linear.T @ linear,
+                    np.eye(3),
+                    atol=1e-3,
+                )
+                and 0.99 < np.linalg.det(linear) < 1.01
+            )
+
+        determinant = np.linalg.det(linear)
+
+        if determinant <= 0:
+            return False
+
+        singular_values = np.linalg.svd(
+            linear,
+            compute_uv=False,
+        )
+
+        max_scale = getattr(
+            self,
+            "max_scale",
+            2.0,
+        )
+
+        min_scale = 1.0 / max_scale
+
+        return np.all(
+            (singular_values >= min_scale)
+            & (singular_values <= max_scale)
+        )
+    
+    def geometric_matches_with_context(self, source, target_tree, model):
+        transformed = source @ model[:3, :3].T + model[:3, 3]
+
+        nearby = target_tree.query_ball_point(
+            transformed,
+            r=self.inlier_threshold,
+        )
+
+        source_idx = np.asarray(
+            [
+                i
+                for i, matches in enumerate(nearby)
+                if len(matches) == 1
+            ],
+            dtype=np.intp,
+        )
+
+        if not source_idx.size:
+            empty = np.empty(0, dtype=np.intp)
+            return empty, empty.copy()
+
+        target_idx = np.asarray(
+            [nearby[i][0] for i in source_idx],
+            dtype=np.intp,
+        )
+
+        return source_idx, target_idx
+    
+    def compute_ransac_with_context(self, candidates, points_a, points_b):
+        if len(candidates) < self.ransac_sample_size:
+            return [], list(candidates), None
+
+        idx_a, coords_a = zip(*points_a)
+        idx_b, coords_b = zip(*points_b)
+
+        idx_a = np.asarray(idx_a)
+        idx_b = np.asarray(idx_b)
+
+        source = np.asarray(coords_a, dtype=np.float64)
+        target = np.asarray(coords_b, dtype=np.float64)
+
+        candidate_source = np.asarray([match[1] for match in candidates], dtype=np.float64)
+        candidate_target = np.asarray([match[5] for match in candidates], dtype=np.float64)
+
+        target_tree = cKDTree(target)
+        best_source_idx = np.empty(0, dtype=np.intp)
+        best_target_idx = np.empty(0, dtype=np.intp)
+        best_model = None
+        best_count = self.ransac_sample_size
+
+        for _ in range(self.num_iterations):
+            sample_idx = random.sample(range(len(candidates)), self.ransac_sample_size)
+            point_pairs = np.stack((candidate_source[sample_idx], candidate_target[sample_idx]), axis=1)
+
+            try:
+                model = self.model_regularization(point_pairs)
+            except (ValueError, np.linalg.LinAlgError):
+                continue
+
+            previous_count = self.ransac_sample_size
+
+            for _ in range(50):
+                if not self.valid_model_with_context(model):
+                    break
+
+                source_idx, target_idx = self.geometric_matches_with_context(
+                    source,
+                    target_tree,
+                    model,
+                )
+
+                num_match = source_idx.size
+
+                if num_match > best_count:
+                    best_count = num_match
+                    best_source_idx = source_idx.copy()
+                    best_target_idx = target_idx.copy()
+                    best_model = model.copy()
+
+                if num_match <= previous_count:
+                    break
+
+                previous_count = num_match
+                point_pairs = np.stack((source[source_idx], target[target_idx]), axis=1)
+
+                try:
+                    model = self.model_regularization(point_pairs)
+                except (ValueError, np.linalg.LinAlgError):
+                    break
+
+        if best_model is None:
+            return [], list(candidates), None
+
+        if self.match_type == "split-affine":
+            candidate_pairs = {(int(candidate[0]), int(candidate[4]))
+                for candidate in candidates
+            }
+
+            keep = np.asarray(
+                [(int(idx_a[source_pos]), int(idx_b[target_pos])) in candidate_pairs
+                    for source_pos, target_pos in zip(best_source_idx, best_target_idx)
+                ],
+                dtype=bool,
+            )
+
+            best_source_idx = best_source_idx[keep]
+            best_target_idx = best_target_idx[keep]
+
+            num_inliers = best_source_idx.size
+            inlier_ratio = num_inliers / max(source.shape[0], 1)
+
+            if (
+                num_inliers <= self.model_min_inliers
+                or inlier_ratio <= self.min_inlier_ratio
+            ):
+                return [], list(candidates), None
+
+        view_a, label_a = candidates[0][2:4]
+        view_b, label_b = candidates[0][6:8]
+
+        best_inliers = [
+            (
+                idx_a[source_pos],
+                source[source_pos],
+                view_a,
+                label_a,
+                idx_b[target_pos],
+                target[target_pos],
+                view_b,
+                label_b,
+            )
+            for source_pos, target_pos in zip(best_source_idx, best_target_idx)
+        ]
+
+        kept_keys = {
+            (
+                int(match[0]),
+                str(match[2]),
+                str(match[3]),
+                int(match[4]),
+                str(match[6]),
+                str(match[7]),
+            )
+            for match in best_inliers
+        }
+
+        dropped_candidates = [
+            candidate
+            for candidate in candidates
+            if (
+                int(candidate[0]),
+                str(candidate[2]),
+                str(candidate[3]),
+                int(candidate[4]),
+                str(candidate[6]),
+                str(candidate[7]),
+            ) not in kept_keys
+        ]
+
+        return best_inliers, dropped_candidates, best_model
 
     def compute_ransac(self, candidates):
         best_inliers = []
         best_model = None
         max_inliers = 0
+        rng = random
 
         if len(candidates) < self.model_min_inliers:
-            return [], None
-
-        rng = random
-        # rng = random.Random(1234)
+            return [], list(candidates), None
 
         for _ in range(self.num_iterations):
-            indices = rng.sample(
-                range(len(candidates)),
-                self.ransac_sample_size,
-            )
+            indices = rng.sample(range(len(candidates)), self.ransac_sample_size)
             sample = [candidates[i] for i in indices]
 
             try:
-                point_pairs = [
-                    (match[1], match[5])
-                    for match in sample
-                ]
+                point_pairs = [(match[1], match[5]) for match in sample]
                 model = self.model_regularization(point_pairs)
             except Exception:
                 continue
@@ -275,10 +473,7 @@ class RansacMatching:
                 previous_count = len(inliers)
 
                 try:
-                    point_pairs = [
-                        (match[1], match[5])
-                        for match in inliers
-                    ]
+                    point_pairs = [(match[1], match[5]) for match in inliers]
                     model = self.model_regularization(point_pairs)
                 except Exception:
                     is_good = False
@@ -306,7 +501,35 @@ class RansacMatching:
                 max_inliers = len(inliers)
                 best_model = model
 
-        return best_inliers, best_model
+        if best_model is None:
+            return [], list(candidates), None
+
+        kept_keys = {
+            (
+                int(match[0]),
+                str(match[2]),
+                str(match[3]),
+                int(match[4]),
+                str(match[6]),
+                str(match[7]),
+            )
+            for match in best_inliers
+        }
+
+        dropped_candidates = [
+            candidate
+            for candidate in candidates
+            if (
+                int(candidate[0]),
+                str(candidate[2]),
+                str(candidate[3]),
+                int(candidate[4]),
+                str(candidate[6]),
+                str(candidate[7]),
+            ) not in kept_keys
+        ]
+
+        return best_inliers, dropped_candidates, best_model
     
     def create_simple_point_descriptors(self, tree, points_array, idx, num_required_neighbors, matcher):
         k = num_required_neighbors + 1 
@@ -344,6 +567,65 @@ class RansacMatching:
                 raise
 
         return descriptors
+    
+    def get_candidates_with_context(self, points_a, points_b, context_a, context_b, view_a, view_b, label):
+        if not points_a or not points_b:
+            return []
+
+        idx_a, coords_a = zip(*points_a)
+        idx_b, coords_b = zip(*points_b)
+
+        idx_a = np.asarray(idx_a)
+        idx_b = np.asarray(idx_b)
+        coords_a = np.asarray(coords_a, dtype=np.float64)
+        coords_b = np.asarray(coords_b, dtype=np.float64)
+
+        context_a = np.asarray(context_a, dtype=np.float32)
+        context_b = np.asarray(context_b, dtype=np.float32)
+
+        context_a = context_a - context_a.mean(axis=1, keepdims=True)
+        context_b = context_b - context_b.mean(axis=1, keepdims=True)
+
+        norm_a = np.linalg.norm(context_a, axis=1)
+        norm_b = np.linalg.norm(context_b, axis=1)
+
+        valid_a = norm_a > 0
+        valid_b = norm_b > 0
+
+        context_a[valid_a] /= norm_a[valid_a, None]
+        context_b[valid_b] /= norm_b[valid_b, None]
+
+        tree_b = cKDTree(coords_b)
+        nearby_b = tree_b.query_ball_point(coords_a, self.search_radius)
+
+        candidates = []
+
+        for a_pos, b_positions in enumerate(nearby_b):
+            if not b_positions or not valid_a[a_pos]:
+                continue
+
+            b_positions = np.asarray(b_positions, dtype=np.intp)
+            b_positions = b_positions[valid_b[b_positions]]
+
+            if not b_positions.size:
+                continue
+
+            corrs = context_b[b_positions] @ context_a[a_pos]
+            best = int(np.argmax(corrs))
+
+            if corrs[best] <= self.min_corr:
+                continue
+
+            b_pos = int(b_positions[best])
+
+            candidates.append(
+                (
+                    idx_a[a_pos], coords_a[a_pos], view_a, label,
+                    idx_b[b_pos], coords_b[b_pos], view_b, label,
+                )
+            )
+
+        return candidates
     
     def get_candidates(self, points_a, points_b, view_a, view_b, label):
         if len(points_a) == 0 or len(points_b) == 0:

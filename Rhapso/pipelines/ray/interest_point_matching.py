@@ -48,23 +48,32 @@ class InterestPointMatching:
                                      min_inlier_ratio, num_iterations, model_min_inliers, regularization_weight, search_radius, view_registrations,
                                      input_type, image_file_prefix, ransac_sample_size)
 
-            pointsA, pointsB, viewA_str, viewB_str = points_loader.run(viewA, viewB)
+            pointsA, contextA, pointsB, contextB, viewA_str, viewB_str = points_loader.run(viewA, viewB)
             pointsA, pointsB = matcher.filter_for_overlapping_points(pointsA, pointsB, viewA_str, viewB_str)
 
             if len(pointsA) == 0 or len(pointsB) == 0:
-                return []
+                return [], []
             
+            contextA = contextA[[idx for idx, _ in pointsA]]
+            contextB = contextB[[idx for idx, _ in pointsB]]
+
             candidates = matcher.get_candidates(pointsA, pointsB, viewA_str, viewB_str, label)
-            inliers, regularized_model = matcher.compute_ransac(candidates)
+            inliers, dropped_candidates, regularized_model = matcher.compute_ransac(candidates)
+                
             filtered_inliers = matcher.filter_inliers(inliers, regularized_model)
 
-            percent = 100.0 * len(filtered_inliers) / len(candidates) if candidates else 0
-            print(f"✅ RANSAC inlier percentage: {percent:.1f}% ({len(filtered_inliers)} of {len(candidates)} for {viewA_str}), {viewB_str}")
+            coverage = 100.0 * len(filtered_inliers) / min(len(pointsA), len(pointsB))
+            print(
+                f"✅ Candidates: {len(candidates)}, "
+                f"RANSAC matches: {len(filtered_inliers)}, "
+                f"coverage: {coverage:.1f}% "
+                f"({viewA_str}, {viewB_str})"
+            )
 
             if len(filtered_inliers) < model_min_inliers:
-                return []
+                return [], dropped_candidates
 
-            return filtered_inliers if filtered_inliers else []
+            return filtered_inliers if filtered_inliers else [], dropped_candidates
 
         # --- Distribute ---
         futures = [
@@ -76,15 +85,17 @@ class InterestPointMatching:
 
         # --- Collect ---
         results = ray.get(futures)
-        all_results = [inlier for sublist in results for inlier in sublist]
+        all_results = [inlier for kept, _ in results for inlier in kept]
+        dropped_candidates = [candidate for _, dropped in results for candidate in dropped]
 
         # --- Save ---
-        saver = SaveMatches(all_results, self.n5_output_path, data_global, self.match_type)
+        saver = SaveMatches(all_results, self.n5_output_path, data_global, self.match_type, dropped_candidates)
         saver.run()
         print("Interest Point Matching is Done")
     
     def run(self):
         self.match()
+
 
 # DEBUG MATCHING
 # all_results = []
@@ -95,18 +106,27 @@ class InterestPointMatching:
 #                                 self.min_inlier_ratio, self.num_iterations, self.model_min_inliers, self.regularization_weight, self.search_radius, view_registrations,
 #                                 self.input_type, self.image_file_prefix, self.ransac_sample_size)
     
-#     pointsA, pointsB, viewA_str, viewB_str = points_loader.run(viewA, viewB)
+#     pointsA, contextA, pointsB, contextB, viewA_str, viewB_str = points_loader.run(viewA, viewB)
 #     pointsA, pointsB = matcher.filter_for_overlapping_points(pointsA, pointsB, viewA_str, viewB_str)
 
 #     if len(pointsA) == 0 or len(pointsB) == 0:
-#         continue
+#         return [], []
     
+#     contextA = contextA[[idx for idx, _ in pointsA]]
+#     contextB = contextB[[idx for idx, _ in pointsB]]
+
 #     candidates = matcher.get_candidates(pointsA, pointsB, viewA_str, viewB_str, label)
-#     inliers, regularized_model = matcher.compute_ransac(candidates)
+#     inliers, dropped_candidates, regularized_model = matcher.compute_ransac(candidates, pointsA, pointsB)
+        
 #     filtered_inliers = matcher.filter_inliers(inliers, regularized_model)
 
-#     percent = 100.0 * len(filtered_inliers) / len(candidates) if candidates else 0
-#     print(f"✅ RANSAC inlier percentage: {percent:.1f}% ({len(filtered_inliers)} of {len(candidates)} for {viewA_str}), {viewB_str}")
+#     coverage = 100.0 * len(filtered_inliers) / min(len(pointsA), len(pointsB))
+#     print(
+#         f"✅ Candidates: {len(candidates)}, "
+#         f"RANSAC matches: {len(filtered_inliers)}, "
+#         f"coverage: {coverage:.1f}% "
+#         f"({viewA_str}, {viewB_str})"
+#     )
 
 #     if len(filtered_inliers) < self.model_min_inliers:
 #         continue

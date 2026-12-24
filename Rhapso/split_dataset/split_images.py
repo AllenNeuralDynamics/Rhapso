@@ -81,9 +81,12 @@ class SplitImages:
         df = self.read_parquet(self.point_uri(timepoint, setup, label))
 
         if len(df) == 0:
-            return np.empty((0, 3), dtype=np.float64)
+            return np.empty((0, 3), dtype=np.float64), np.empty((0, 0), dtype=np.float32)
 
-        return df[["x", "y", "z"]].to_numpy(dtype=np.float64, copy=False)
+        points = df[["x", "y", "z"]].to_numpy(dtype=np.float64, copy=False)
+        contexts = np.stack(df["context"].to_numpy()).astype(np.float32)
+
+        return points, contexts
 
     def intersect(self, interval, other_interval):
         n = len(interval[0])
@@ -153,10 +156,14 @@ class SplitImages:
             from_val = to_val - overlap + 1
 
         return dim_intervals
-
+    
     def last_image_size(self, l, s, o):
-        num = l - 2 * (s - o) - o
         den = s - o
+
+        if den <= 0:
+            return 0
+
+        num = l - 2 * den - o
         rem = num % den if num >= 0 else -((-num) % den)
         size = o + rem
 
@@ -323,14 +330,18 @@ class SplitImages:
                         split_points = []
                         point_id = 0
 
-                        for ip in deepcopy(old_ip_l1["points"]):
+
+                        old_points = old_ip_l1["points"]
+                        old_contexts = old_ip_l1["contexts"]
+
+                        for source_idx, ip in enumerate(deepcopy(old_points)):
                             if self.contains(ip, interval):
                                 local_point = deepcopy(ip)
 
                                 for d in range(len(interval[0])):
                                     local_point[d] -= interval[0][d]
 
-                                split_points.append((point_id, local_point))
+                                split_points.append((point_id, local_point, old_contexts[source_idx]))
                                 point_id += 1
 
                         split_label = "beads_split"
@@ -449,8 +460,6 @@ class SplitImages:
                             "tile": new_tile_id,
                         }
                     )
-
-                    # new_interest_points[new_view_id_key] = new_v_ip_l
                     
                     if new_v_ip_l:
                         new_interest_points[new_view_id_key] = new_v_ip_l
@@ -473,10 +482,13 @@ class SplitImages:
             label = str(row["label"])
             view_id = self.view_key(timepoint, setup)
 
+            points, contexts = self.load_points_for_view_label(timepoint, setup, label)
+
             overlap_px = f"[{self.target_overlap[0]}, {self.target_overlap[1]}, {self.target_overlap[2]}]"
 
             interest_points[view_id] = {
-                "points": self.load_points_for_view_label(timepoint, setup, label),
+                "points": points,
+                "contexts": contexts,
                 "base_path": self.alignment_path,
                 "label": label,
                 "parameters_split": str(row["params"]),

@@ -83,9 +83,9 @@ def _collect_tile_data_split_simple(root):
         old_id = new_to_old[new_id]
         idx_1d = old_id_to_index.get(old_id, 0)
 
-        # Row-major index mapped to 5x4 grid
-        row = idx_1d // num_cols   # 0..3  (top to bottom)
-        col = idx_1d % num_cols    # 0..4  (left to right in our grid coords)
+        # Column-major: bottom-to-top, right-to-left
+        row = num_rows - 1 - (idx_1d % num_rows)
+        col = num_cols - 1 - (idx_1d // num_rows)
 
         # Note: BDV's visual “right→left” vs “left→right” doesn’t affect parity
         # because num_cols = 5 is odd; flipping columns adds an even offset.
@@ -95,11 +95,6 @@ def _collect_tile_data_split_simple(root):
 
         debug_name = f"new{new_id}_old{old_id}_idx{idx_1d}_grid({col},{row})"
         tile_data.append((new_id, x_pos, y_pos, debug_name))
-
-        print(
-            f"  Setup {new_id:4d} (sub-tile) -> original tile OldId {old_id:4d}, "
-            f"idx={idx_1d}, grid=({col},{row})"
-        )
 
     print(f"\nDetected {len(tile_data)} split sub-tiles mapped onto original tiles")
     return tile_data
@@ -252,8 +247,8 @@ def generate_settings_file(dataset_xml, output_xml, existing_settings=None):
 
 
 if __name__ == "__main__":
-    input_xml = "/Users/sean.fite/Desktop/rhapso-solver-rigid.xml"
-    output_xml = "/Users/sean.fite/Desktop/bdv_settings_bs.xml"
+    input_xml = "/Users/sean.fite/Desktop/rhapso-solver-split-affine.xml"
+    output_xml = "/Users/sean.fite/Desktop/bdv_settings.xml"
     existing_settings_xml = None  # or path to an existing BDV settings file
 
     generate_settings_file(input_xml, output_xml, existing_settings=existing_settings_xml)

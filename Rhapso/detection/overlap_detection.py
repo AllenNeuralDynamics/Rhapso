@@ -282,6 +282,21 @@ class OverlapDetection():
         """
         return max(0, int(math.floor(math.log2(max(1, n)))))
     
+    def get_zarr_level_downsample_xyz(self, multiscale, level):
+        axes = [a["name"] if isinstance(a, dict) else a for a in multiscale["axes"]]
+        base_tf = multiscale["datasets"][0]["coordinateTransformations"]
+        level_tf = multiscale["datasets"][level]["coordinateTransformations"]
+
+        base_scale = next(t["scale"] for t in base_tf if t["type"] == "scale")
+        level_scale = next(t["scale"] for t in level_tf if t["type"] == "scale")
+
+        idx = {name: i for i, name in enumerate(axes)}
+        sx = level_scale[idx["x"]] / base_scale[idx["x"]]
+        sy = level_scale[idx["y"]] / base_scale[idx["y"]]
+        sz = level_scale[idx["z"]] / base_scale[idx["z"]]
+
+        return sx, sy, sz
+    
     def get_zarr_multiscales(self, zarr_root_path):
         meta = self.read_s3_json(str(zarr_root_path).rstrip("/") + "/zarr.json")
         attrs = meta.get("attributes", meta)
@@ -365,8 +380,8 @@ class OverlapDetection():
                 dsxy = leftovers[0]
                 dsz = leftovers[2]
 
-                s = float(2 ** level)
-                mipmap_of_downsample = self.affine_with_half_pixel_shift(s, s, s)
+                sx, sy, sz = self.get_zarr_level_downsample_xyz(multiscale, level)
+                mipmap_of_downsample = self.affine_with_half_pixel_shift(sx, sy, sz)
                 downsampled_dim_base = self.open_and_downsample(dim_selected_level, dsxy, dsz)
 
             elif self.file_type == "tiff":
@@ -410,8 +425,8 @@ class OverlapDetection():
                     multiscale_other = self.get_zarr_multiscales(zarr_root_path_other)
                     base_path_other = str(multiscale_other["datasets"][0]["path"])
                     dim_other = self.load_image_metadata(zarr_root_path_other + f"/{base_path_other}")
-                    s_other = float(2 ** level_other)
-                    mipmap_of_downsample_other = self.affine_with_half_pixel_shift(s_other, s_other, s_other)
+                    sx, sy, sz = self.get_zarr_level_downsample_xyz(multiscale_other, level_other)
+                    mipmap_of_downsample_other = self.affine_with_half_pixel_shift(sx, sy, sz)
 
                 else:
                     dim_other = self.load_image_metadata(self.prefix + row_j["file_path"])

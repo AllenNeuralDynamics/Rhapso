@@ -5,10 +5,10 @@ from scipy.ndimage import maximum_filter
 import numpy as np
 
 """
-Difference of Gaussian computes the difference of gaussian on a 3D image chunk, collecting interest points and intensities
+Detects 3D interest points using intensity-normalized DoG, strict local maxima, and subvoxel refinement.
 """
 
-class DifferenceOfGaussian:
+class DifferenceOfGaussianNormalized:
     def __init__(self, min_intensity, max_intensity, sigma, threshold, median_filter, mip_map_downsample):
         self.min_intensity = min_intensity
         self.max_intensity = max_intensity
@@ -370,24 +370,19 @@ class DifferenceOfGaussian:
         sub = img_pad - bg
         
         return sub[r:-r, r:-r, :]
-    
+
     def run(self, image_chunk, offset, lb):
         """
-        Execute detection with temporary inline debug prints.
+        Execute detection.
         """
         image_chunk = self.background_subtract_xy(image_chunk)
+        peaks, peak_scores = self.compute_difference_of_gaussian(image_chunk)
 
-        peaks, peak_scores = self.compute_difference_of_gaussian(
-            image_chunk
-        )
+        contexts = np.empty((0, 1331), dtype=np.float32)
 
         if peaks.size == 0:
-            intensities = np.empty(
-                (0,),
-                dtype=image_chunk.dtype,
-            )
+            intensities = np.empty((0,), dtype=image_chunk.dtype)
             final_peaks = peaks
-
         else:
             intensities = map_coordinates(
                 image_chunk,
@@ -404,4 +399,5 @@ class DifferenceOfGaussian:
             "interest_points": final_peaks,
             "intensities": intensities,
             "peak_scores": peak_scores,
+            "contexts": contexts,
         }

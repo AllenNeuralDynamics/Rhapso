@@ -1,5 +1,5 @@
 import unittest
-from Rhapso.detection.difference_of_gaussian import DifferenceOfGaussian
+from Rhapso.detection.difference_of_gaussian_normalized import DifferenceOfGaussian
 
 class TestDetection(unittest.TestCase):
     def test_main(self):

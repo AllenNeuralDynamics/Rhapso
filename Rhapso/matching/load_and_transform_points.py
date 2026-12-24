@@ -177,74 +177,63 @@ class LoadAndTransformPoints:
         return self.overlaps(bba, bbb)   
     
     def load_interest_points_from_path(self, base_path, point_key):
-        """
-        Load interest points from the Parquet/JSON alignment store.
-
-        point_key format:
-            timepoint/setup/label
-        """
         try:
             base_path = str(base_path).rstrip("/")
 
             if not hasattr(self, "_manifest_points"):
-                manifest_path = f"{base_path}/manifest.json"
-
-                with fsspec.open(manifest_path, "r") as f:
+                with fsspec.open(f"{base_path}/manifest.json", "r") as f:
                     manifest = json.load(f)
 
                 self._manifest_points = manifest["points"]
 
             if point_key not in self._manifest_points:
                 print(f"⚠️ No interest points found in manifest for {point_key}")
-                return []
+                return [], []
 
             point_path = f"{base_path}/{self._manifest_points[point_key]}"
-
             df = pd.read_parquet(point_path, engine="pyarrow")
 
             if len(df) == 0:
-                return []
+                return [], []
 
-            return df[["x", "y", "z"]].to_numpy(dtype=np.float64, copy=False)
+            points = df[["x", "y", "z"]].to_numpy(dtype=np.float64, copy=False)
+            contexts = np.stack(df["context"].to_numpy()).astype(np.float32)
+
+            return points, contexts
 
         except Exception as e:
             print(f"❌ Failed to load interest points from parquet for {point_key}: {e}")
-            return []
+            return [], []
 
     def get_transformed_points(self, view_id):
-        """
-        Retrieve and transform interest points for a given view
-        """
         timepoint, setup = view_id
 
         point_key = f"{int(timepoint)}/{int(setup)}/{self.label}"
-        full_path = self.n5_output_path
-
-        raw_points = self.load_interest_points_from_path(full_path, point_key)
+        raw_points, contexts = self.load_interest_points_from_path(
+            self.n5_output_path, point_key
+        )
 
         if len(raw_points) == 0:
-            return []
+            return [], []
 
         transform = self.get_transformation_matrix(view_id)
         transformed_points = self.transform_interest_points(raw_points, transform)
 
-        return transformed_points
+        return transformed_points, contexts
     
     def load_and_transform_points(self, viewA, viewB):
-        """
-        Process a single matching task
-        """
         try:
-            # Retrieve and transform interest points for both views
             viewA_str = f"(tpId={viewA[0]}, setupId={viewA[1]})"
-            viewB_str = f"(tpId={viewB[0]}, setupId={viewB[1]})"   
-            pointsA = self.get_transformed_points(viewA)
-            pointsB = self.get_transformed_points(viewB)
-            return pointsA, pointsB, viewA_str, viewB_str
-            
+            viewB_str = f"(tpId={viewB[0]}, setupId={viewB[1]})"
+
+            pointsA, contextA = self.get_transformed_points(viewA)
+            pointsB, contextB = self.get_transformed_points(viewB)
+
+            return pointsA, contextA, pointsB, contextB, viewA_str, viewB_str
+
         except Exception:
             print(f"❌ ERROR: Failed in process_matching_task for views {viewA} and {viewB}")
-            return []
+            return [], [], [], [], "", ""
     
     def run(self, viewA, viewB):
         """

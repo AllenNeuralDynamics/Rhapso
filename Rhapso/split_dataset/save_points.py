@@ -79,42 +79,43 @@ class SavePoints:
 
     def points_to_dataframe(self, raw_points):
         if raw_points is None or len(raw_points) == 0:
-            return pd.DataFrame(
-                {
-                    "point_id": pd.Series(dtype="uint64"),
-                    "x": pd.Series(dtype="float64"),
-                    "y": pd.Series(dtype="float64"),
-                    "z": pd.Series(dtype="float64"),
-                    "intensity": pd.Series(dtype="float32"),
-                }
-            )
+            return pd.DataFrame({
+                "point_id": pd.Series(dtype="uint64"),
+                "x": pd.Series(dtype="float64"),
+                "y": pd.Series(dtype="float64"),
+                "z": pd.Series(dtype="float64"),
+                "intensity": pd.Series(dtype="float32"),
+                "context": pd.Series(dtype="object"),
+            })
 
         point_ids = []
         coords = []
+        contexts = []
 
         for i, point in enumerate(raw_points):
             if isinstance(point, (list, tuple)):
                 point_ids.append(int(point[0]))
                 coords.append(point[1])
+                contexts.append(
+                    np.asarray(point[2], dtype=np.float32).tolist()
+                    if len(point) > 2
+                    else []
+                )
             else:
                 point_ids.append(i)
                 coords.append(point)
+                contexts.append([])
 
         coords = np.asarray(coords, dtype=np.float64).reshape(-1, 3)
 
-        return pd.DataFrame(
-            {
-                "point_id": np.asarray(point_ids, dtype=np.uint64),
-                "x": coords[:, 0],
-                "y": coords[:, 1],
-                "z": coords[:, 2],
-                "intensity": np.full(
-                    len(coords),
-                    np.nan,
-                    dtype=np.float32,
-                ),
-            }
-        )
+        return pd.DataFrame({
+            "point_id": np.asarray(point_ids, dtype=np.uint64),
+            "x": coords[:, 0],
+            "y": coords[:, 1],
+            "z": coords[:, 2],
+            "intensity": np.full(len(coords), np.nan, dtype=np.float32),
+            "context": contexts,
+        })
 
     def manifest_uri(self):
         return self.join_uri(

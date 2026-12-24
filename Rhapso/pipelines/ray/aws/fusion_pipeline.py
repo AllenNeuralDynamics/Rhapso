@@ -4,7 +4,7 @@ import base64
 import json
 from pathlib import Path
 
-with open("Rhapso/pipelines/ray/param/fusion/exaSPIM_791116.yml", "r") as file:
+with open("Rhapso/pipelines/ray/param/fusion/HCR_831990_s5-r2-488.yml", "r") as file:
     config = yaml.safe_load(file)
 
 REMOTE_PYTHON = "/home/ubuntu/rhapso-py311/bin/python"

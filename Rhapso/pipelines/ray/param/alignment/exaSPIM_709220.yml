@@ -6,7 +6,6 @@ xml_file_path_detection: 's3://aind-open-data/exaSPIM_709220_2026-06-09_18-28-35
 image_file_prefix: 's3://aind-open-data/exaSPIM_709220_2026-06-09_18-28-35_processed_2026-06-22_14-05-16/denoised/SPIM.ome.zarr/'
 xml_output_file_path: &detection_xml_output_file_path 's3://aind-scratch-data/sean.fite/exaSPIM_709220/test1/rhapso-detection.xml'
 n5_output_file_prefix: &n5_output_file_prefix 's3://aind-scratch-data/sean.fite/exaSPIM_709220/test1/'
-run_type: 'ray' 
 file_type: 'zarr' 
 dsxy: 4
 dsz: 4

@@ -30,8 +30,8 @@ from scipy.ndimage import map_coordinates
 # ALIGNMENT_BASE = "s3://aind-scratch-data/sean.fite/exaSPIM-test-new"
 
 # POST_XML_PATH = "/Users/sean.fite/Desktop/exaSPIM-test/rhapso-solver-rigid.xml"
-POST_XML_PATH = "/Users/sean.fite/Desktop/exaSPIM-test/rhapso-solver-affine.xml"
-ALIGNMENT_BASE = "/Users/sean.fite/Desktop/exaSPIM-test"
+POST_XML_PATH = "s3://aind-scratch-data/sean.fite/r2r/HCR_823476/registration/affine.registered.xml"
+ALIGNMENT_BASE = "s3://aind-scratch-data/sean.fite/r2r/HCR_823476/registration/interestpoints"
 
 # Independent of detection/matching scale. Keep this coarse enough for sliders.
 DISPLAY_SCALE_LEVEL = "4"
@@ -42,7 +42,8 @@ MATCH_LABEL = "beads"
 TARGET_PAIR: Optional[Tuple[int, int]] = None
 # TARGET_PAIR = (0, 1)
 
-ZOOM_Y_CHUNKS = 3
+ZOOM_CHUNK_AXIS = "y"  # "x" or "y"
+ZOOM_CHUNKS = 4
 ZOOM_LINK_BY = "midpoint"
 OVERLAP_PAD_XY = 0
 POINT_Z_RADIUS_SCALED = 1.5
@@ -1192,14 +1193,15 @@ def view_match_pair_slider(
     update(z0)
     plt.show()
 
-def visible_matches_for_slice_y_window(
+def visible_matches_for_slice_axis_window(
     match_a: np.ndarray,
     match_b: np.ndarray,
     residuals: np.ndarray,
     z: int,
     z_radius: float,
-    y0: int,
-    y1: int,
+    axis: str,
+    window_start: int,
+    window_end: int,
     link_by: str = ZOOM_LINK_BY,
 ):
     a, b, _, _, _, r = visible_matches_for_slice(
@@ -1220,14 +1222,20 @@ def visible_matches_for_slice_y_window(
             np.empty((0,), dtype=np.float32),
         )
 
+    axis = str(axis).lower()
+    if axis not in {"x", "y"}:
+        raise ValueError(f"ZOOM_CHUNK_AXIS must be 'x' or 'y', got {axis!r}")
+
+    coord_i = 0 if axis == "x" else 1
+
     if link_by == "either_endpoint":
         mask = (
-            ((a[:, 1] >= y0) & (a[:, 1] < y1)) |
-            ((b[:, 1] >= y0) & (b[:, 1] < y1))
+            ((a[:, coord_i] >= window_start) & (a[:, coord_i] < window_end)) |
+            ((b[:, coord_i] >= window_start) & (b[:, coord_i] < window_end))
         )
     else:
-        y_mid = 0.5 * (a[:, 1] + b[:, 1])
-        mask = (y_mid >= y0) & (y_mid < y1)
+        midpoint = 0.5 * (a[:, coord_i] + b[:, coord_i])
+        mask = (midpoint >= window_start) & (midpoint < window_end)
 
     if not np.any(mask):
         return (
@@ -1243,8 +1251,8 @@ def visible_matches_for_slice_y_window(
     b_now = b[mask].astype(np.float32).copy()
     r_now = r[mask].astype(np.float32)
 
-    a_now[:, 1] -= float(y0)
-    b_now[:, 1] -= float(y0)
+    a_now[:, coord_i] -= float(window_start)
+    b_now[:, coord_i] -= float(window_start)
 
     seg = np.stack([a_now[:, :2], b_now[:, :2]], axis=1).astype(np.float32)
     ring_segments = make_pair_ring_segments(a_now[:, :2], b_now[:, :2])
@@ -1252,7 +1260,8 @@ def visible_matches_for_slice_y_window(
 
     return a_now, b_now, seg, ring_segments, link_colors, r_now
 
-def view_match_pair_y_chunk_sliders(
+
+def view_match_pair_chunk_sliders(
     vol_a_crop: np.ndarray,
     vol_b_in_a_crop: Optional[np.ndarray],
     match_a_display: np.ndarray,
@@ -1260,20 +1269,36 @@ def view_match_pair_y_chunk_sliders(
     qc,
     setup_a: int,
     setup_b: int,
-    n_y_chunks: int = ZOOM_Y_CHUNKS,
+    chunk_axis: str = ZOOM_CHUNK_AXIS,
+    n_chunks: int = ZOOM_CHUNKS,
 ):
     z_max, y_max, x_max = vol_a_crop.shape
     residuals = qc["consistency_residuals"] if qc is not None else np.empty((0,), dtype=np.float32)
 
+    chunk_axis = str(chunk_axis).lower()
+    if chunk_axis not in {"x", "y"}:
+        raise ValueError(f"ZOOM_CHUNK_AXIS must be 'x' or 'y', got {chunk_axis!r}")
+
+    axis_max = x_max if chunk_axis == "x" else y_max
+    axis_label = chunk_axis.upper()
+    n_chunks = int(n_chunks)
+    if n_chunks < 1:
+        raise ValueError(f"ZOOM_CHUNKS must be at least 1, got {n_chunks}")
+
     global_lo_a, global_hi_a = compute_global_display_range(vol_a_crop)
+
+    def slice_chunk(vol, z, window_start, window_end):
+        if chunk_axis == "x":
+            return vol[z, :, window_start:window_end]
+        return vol[z, window_start:window_end, :]
 
     if SHOW_TILE_B_PURPLE_OVERLAY and vol_b_in_a_crop is not None:
         global_lo_b, global_hi_b = compute_global_display_range(vol_b_in_a_crop)
 
-        def render_chunk(z, y0, y1):
+        def render_chunk(z, window_start, window_end):
             return make_overlay_rgb(
-                vol_a_crop[z, y0:y1, :],
-                vol_b_in_a_crop[z, y0:y1, :],
+                slice_chunk(vol_a_crop, z, window_start, window_end),
+                slice_chunk(vol_b_in_a_crop, z, window_start, window_end),
                 global_lo_a,
                 global_hi_a,
                 global_lo_b,
@@ -1283,41 +1308,46 @@ def view_match_pair_y_chunk_sliders(
         image_kwargs = {"origin": "upper", "aspect": IMAGE_ASPECT}
         title_prefix = f"green=A setup {setup_a} | purple=B setup {setup_b}"
     else:
-        def render_chunk(z, y0, y1):
-            return make_a_rgb(vol_a_crop[z, y0:y1, :], global_lo_a, global_hi_a)
+        def render_chunk(z, window_start, window_end):
+            return make_a_rgb(
+                slice_chunk(vol_a_crop, z, window_start, window_end),
+                global_lo_a,
+                global_hi_a,
+            )
 
         image_kwargs = {"origin": "upper", "aspect": IMAGE_ASPECT}
         title_prefix = f"green=A setup {setup_a} only"
 
     z0 = z_max // 2
-    chunk_edges = np.linspace(0, y_max, int(n_y_chunks) + 1).astype(int)
+    chunk_edges = np.linspace(0, axis_max, n_chunks + 1).astype(int)
     chunk_sliders = []
 
-    for chunk_i in range(int(n_y_chunks)):
-        y0 = int(chunk_edges[chunk_i])
-        y1 = int(chunk_edges[chunk_i + 1])
+    for chunk_i in range(n_chunks):
+        window_start = int(chunk_edges[chunk_i])
+        window_end = int(chunk_edges[chunk_i + 1])
 
-        if y1 <= y0:
+        if window_end <= window_start:
             continue
 
         fig, ax = plt.subplots(figsize=SPLIT_VIEW_FIGSIZE)
         plt.subplots_adjust(bottom=0.20, top=0.91, left=0.04, right=0.98)
 
-        image0_raw = render_chunk(z0, y0, y1)
+        image0_raw = render_chunk(z0, window_start, window_end)
         original_shape_hw = image0_raw.shape[:2]
         image0 = rotate_split_view_image(image0_raw)
 
         im = ax.imshow(image0, **image_kwargs)
         set_image_axes_limits(ax, image0)
 
-        a0, b0, seg0, rings0, colors0, _ = visible_matches_for_slice_y_window(
+        a0, b0, seg0, rings0, colors0, _ = visible_matches_for_slice_axis_window(
             match_a_display,
             match_b_display,
             residuals,
             z0,
             LINK_Z_RADIUS_SCALED,
-            y0,
-            y1,
+            chunk_axis,
+            window_start,
+            window_end,
         )
 
         a0_xy = rotate_split_view_xy(
@@ -1376,8 +1406,8 @@ def view_match_pair_y_chunk_sliders(
         split_rotate_label = "rotated sideways" if SPLIT_VIEW_ROTATE_90 else "normal orientation"
         ax.legend(loc="upper right", fontsize=8, frameon=True)
         ax.set_title(
-            f"ZOOMED Y chunk {chunk_i + 1}/{n_y_chunks} {split_rotate_label} | "
-            f"display y[{y0}:{y1}] | "
+            f"ZOOMED {axis_label} chunk {chunk_i + 1}/{n_chunks} {split_rotate_label} | "
+            f"display {chunk_axis}[{window_start}:{window_end}] | "
             f"{title_prefix} | red=A match | blue=B match",
             fontsize=11,
             pad=8,
@@ -1387,7 +1417,7 @@ def view_match_pair_y_chunk_sliders(
         slider_ax = fig.add_axes([0.08, 0.055, 0.86, 0.035])
         slider = Slider(slider_ax, "Z", 0, z_max - 1, valinit=z0, valstep=1)
         chunk_sliders.append(slider)
-        fig._match_qc_slider = slider  # keep this chunk's widget alive
+        fig._match_qc_slider = slider
 
         def update(
             val,
@@ -1401,27 +1431,28 @@ def view_match_pair_y_chunk_sliders(
             info_text=info_text,
             fig=fig,
             ax=ax,
-            y0=y0,
-            y1=y1,
+            window_start=window_start,
+            window_end=window_end,
             chunk_i=chunk_i,
         ):
             z = int(val)
 
-            image_now_raw = render_chunk(z, y0, y1)
+            image_now_raw = render_chunk(z, window_start, window_end)
             original_shape_hw = image_now_raw.shape[:2]
             image_now = rotate_split_view_image(image_now_raw)
 
             im.set_data(image_now)
             set_image_axes_limits(ax, image_now)
 
-            a_now, b_now, seg, rings, colors, r = visible_matches_for_slice_y_window(
+            a_now, b_now, seg, rings, colors, r = visible_matches_for_slice_axis_window(
                 match_a_display,
                 match_b_display,
                 residuals,
                 z,
                 LINK_Z_RADIUS_SCALED,
-                y0,
-                y1,
+                chunk_axis,
+                window_start,
+                window_end,
             )
 
             a_now_xy = rotate_split_view_xy(
@@ -1447,7 +1478,7 @@ def view_match_pair_y_chunk_sliders(
             verdict = qc["verdict"] if qc is not None else "NO MATCHES"
 
             info_text.set_text(
-                f"chunk={chunk_i + 1}/{n_y_chunks} | y=[{y0}:{y1}] | z={z:4d} | "
+                f"chunk={chunk_i + 1}/{n_chunks} | {chunk_axis}=[{window_start}:{window_end}] | z={z:4d} | "
                 f"visible matched pairs={len(seg):5,d} | "
                 f"residual med={med:5.2f}px p90={p90:5.2f}px | {verdict}"
             )
@@ -1592,6 +1623,8 @@ def main():
     print(f"MATCH_LABEL:         {MATCH_LABEL}")
     print(f"FULL_VIEW_ROTATE_90: {FULL_VIEW_ROTATE_90} ({FULL_VIEW_ROTATE_DIRECTION})")
     print(f"SPLIT_VIEW_ROTATE_90: {SPLIT_VIEW_ROTATE_90} ({SPLIT_VIEW_ROTATE_DIRECTION})")
+    print(f"ZOOM_CHUNK_AXIS:     {ZOOM_CHUNK_AXIS}")
+    print(f"ZOOM_CHUNKS:         {ZOOM_CHUNKS}")
 
     post_root = load_xml_root(POST_XML_PATH)
     point_manifest = load_point_manifest(ALIGNMENT_BASE)
@@ -1666,9 +1699,9 @@ def main():
         vol_a_crop, vol_b_in_a_crop, pts_a_display, pts_b_display,
         match_a_display, match_b_display, qc, setup_a, setup_b,
     )
-    view_match_pair_y_chunk_sliders(
+    view_match_pair_chunk_sliders(
         vol_a_crop, vol_b_in_a_crop, match_a_display, match_b_display,
-        qc, setup_a, setup_b, ZOOM_Y_CHUNKS,
+        qc, setup_a, setup_b, ZOOM_CHUNK_AXIS, ZOOM_CHUNKS,
     )
 
 
