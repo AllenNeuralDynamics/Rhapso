@@ -5,9 +5,8 @@ Metadata Builder constructs lists of pathways to each image chunk needed for int
 """
 
 class MetadataBuilder:
-    def __init__(self, dataframes, overlapping_area, image_file_prefix, file_type, dsxy, dsz, chunks_per_bound, sigma, run_type,
-                 level
-        ):
+    def __init__(self, dataframes, overlapping_area, image_file_prefix, file_type, dsxy, dsz, 
+                 chunks_per_bound, sigma, level):
         self.image_loader_df = dataframes['image_loader']
         self.overlapping_area = overlapping_area
         self.image_file_prefix = image_file_prefix
@@ -15,7 +14,6 @@ class MetadataBuilder:
         self.dsxy = dsxy
         self.dsz = dsz  
         self.chunks_per_bound = chunks_per_bound
-        self.run_type = run_type
         self.level = level
         self.overlap = int(np.ceil(3 * sigma))
         self.sub_region_chunking = not chunks_per_bound == 0
@@ -158,10 +156,7 @@ class MetadataBuilder:
             else:
                 raise ValueError(f"Unsupported file_type: {self.file_type!r}")
             
-            if self.run_type == 'ray':
-                self.build_image_metadata(process_intervals, file_path, view_id)
-            else:
-                raise ValueError(f"Unsupported run type: {self.run_type!r}")
+            self.build_image_metadata(process_intervals, file_path, view_id)
 
     def run(self):
         self.build_paths()

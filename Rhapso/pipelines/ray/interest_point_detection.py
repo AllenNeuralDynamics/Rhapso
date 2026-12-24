@@ -3,7 +3,7 @@ from Rhapso.detection.view_transform_models import ViewTransformModels
 from Rhapso.detection.overlap_detection import OverlapDetection
 from Rhapso.detection.metadata_builder import MetadataBuilder
 from Rhapso.detection.image_reader import ImageReader
-from Rhapso.detection.difference_of_gaussian import DifferenceOfGaussian
+from Rhapso.detection.difference_of_gaussian_normalized import DifferenceOfGaussianNormalized
 from Rhapso.detection.advanced_refinement import AdvancedRefinement
 from Rhapso.detection.points_validation import PointsValidation
 from Rhapso.detection.save_interest_points import SaveInterestPoints
@@ -16,7 +16,7 @@ from botocore.config import Config
 
 class InterestPointDetection:
     def __init__(self, dsxy, dsz, min_intensity, max_intensity, sigma, threshold, file_type, xml_file_path, 
-                 image_file_prefix, xml_output_file_path, n5_output_file_prefix, combine_distance, chunks_per_bound, run_type, 
+                 image_file_prefix, xml_output_file_path, n5_output_file_prefix, combine_distance, chunks_per_bound, 
                  max_spots, median_filter, overlap_only):
         self.dsxy = dsxy
         self.dsz = dsz
@@ -31,7 +31,6 @@ class InterestPointDetection:
         self.n5_output_file_prefix = n5_output_file_prefix
         self.combine_distance = combine_distance
         self.chunks_per_bound = chunks_per_bound
-        self.run_type = run_type
         self.max_spots = max_spots
         self.median_filter = median_filter
         self.overlap_only = overlap_only
@@ -74,7 +73,7 @@ class InterestPointDetection:
 
         # Implement image chunking strategy as list of metadata 
         metadata_loader = MetadataBuilder(dataframes, overlapping_area, self.image_file_prefix, self.file_type, new_dsxy, new_dsz, 
-                                          self.chunks_per_bound, self.sigma, self.run_type, level)
+                                          self.chunks_per_bound, self.sigma, level)
         image_chunk_metadata = metadata_loader.run()
 
         # Use Ray to distribute peak detection to image chunking metadata 
@@ -82,17 +81,19 @@ class InterestPointDetection:
         def process_peak_detection_task(chunk_metadata, new_dsxy, new_dsz, min_intensity, max_intensity, sigma, threshold,
                                         median_filter, mip_map_downsample):
             try:
-                difference_of_gaussian = DifferenceOfGaussian(min_intensity, max_intensity, sigma, threshold, median_filter, mip_map_downsample)
+                difference_of_gaussian = DifferenceOfGaussianNormalized(min_intensity, max_intensity, sigma, threshold, median_filter, 
+                                                                        mip_map_downsample)
                 image_fetcher = ImageReader(self.file_type)
                 view_id, interval, image_chunk, offset, lb = image_fetcher.run(chunk_metadata, new_dsxy, new_dsz)
                 interest_points = difference_of_gaussian.run(image_chunk, offset, lb)
-
+            
                 return {
                     'view_id': view_id,
                     'interval_key': interval,
                     'interest_points': interest_points['interest_points'],
                     'intensities': interest_points['intensities'],
-                    'peak_scores': interest_points['peak_scores']
+                    'peak_scores': interest_points['peak_scores'],
+                    'contexts': interest_points['contexts'],
                 }
             except Exception as e:
                 return {'error': str(e), 'view_id': chunk_metadata.get('view_id', 'unknown')}
@@ -129,16 +130,17 @@ class InterestPointDetection:
 # final_peaks = []
 # for chunk_metadata in image_chunk_metadata:
 #     difference_of_gaussian = DifferenceOfGaussian(
-#         self.min_intensity, self.max_intensity, self.sigma, self.threshold, self.median_filter, mip_map_downsample
-#     )
+#         self.min_intensity, self.max_intensity, self.sigma, self.threshold, self.median_filter, mip_map_downsample)
 #     image_fetcher = ImageReader(self.file_type)
 
 #     view_id, interval, image_chunk, offset, lb = image_fetcher.run(chunk_metadata, new_dsxy, new_dsz)
 #     interest_points = difference_of_gaussian.run(image_chunk, offset, lb)
 
-#     final_peaks.append({
-#         'view_id': view_id,
-#         'interval_key': interval,
-#         'interest_points': interest_points['interest_points'],
-#         'intensities': interest_points['intensities'],
-#     })
+    # final_peaks.append({
+    #     'view_id': view_id,
+    #     'interval_key': interval,
+    #     'interest_points': interest_points['interest_points'],
+    #     'intensities': interest_points['intensities'],
+    #     'peak_scores': interest_points['peak_scores'],
+    #     'contexts': interest_points['contexts'],
+    # })

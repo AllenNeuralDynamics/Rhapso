@@ -1,0 +1,116 @@
+# METRICS
+# ----------------------------
+
+downsample_xyz: [4.0, 4.0, 1.0]
+
+r2r_registration_base: 's3://aind-scratch-data/sean.fite/prot-r2r/HCR_831990-s3-ls2/registration'
+r2r_alignment_base: 's3://aind-scratch-data/sean.fite/prot-r2r/HCR_831990-s3-ls2/registration/interestpoints'
+
+# -- RIGID --
+
+pre_xml_path_rigid: 's3://aind-scratch-data/sean.fite/prot-r2r/HCR_831990-s3-ls2/registration/combined.detected.xml'
+post_xml_path_rigid: 's3://aind-scratch-data/sean.fite/prot-r2r/HCR_831990-s3-ls2/registration/rigid.registered.xml'
+solver_history_path_rigid: null
+
+# -- AFFINE --
+
+pre_xml_path_affine: 's3://aind-scratch-data/sean.fite/prot-r2r/HCR_831990-s3-ls2/registration/combined.detected.xml'
+post_xml_path_affine: 's3://aind-scratch-data/sean.fite/prot-r2r/HCR_831990-s3-ls2/registration/affine.registered.xml'
+solver_history_path_affine: null
+
+# -- SPLIT AFFINE --
+
+pre_xml_path_split_affine: 's3://aind-scratch-data/sean.fite/prot-r2r/HCR_831990-s3-ls2/registration/affine.registered.xml'
+post_xml_path_split_affine: 's3://aind-scratch-data/sean.fite/prot-r2r/HCR_831990-s3-ls2/registration/split-affine.registered.xml'
+split_xml_path_split_affine: 's3://aind-scratch-data/sean.fite/prot-r2r/HCR_831990-s3-ls2/registration/moving.split.dataset.xml'
+solver_history_path_split_affine: null
+
+
+# INTEREST POINT DETECTION
+# -----------------------------------
+
+sigma_fixed: 1.5
+threshold_fixed: 0.8
+
+sigma_moving: 1.5
+threshold_moving: 0.001
+
+run_type: r4
+file_type: zarr
+dsxy: 2
+dsz: 2
+min_intensity: 0
+max_intensity: 100
+median_filter: 0
+combine_distance: 0
+chunks_per_bound: 8000
+max_spots: 100000
+overlap_only: false
+
+
+# INTEREST POINT MATCHING
+# -----------------------------------
+
+input_type: zarr
+num_iterations: 500
+num_iterations_rigid: 500
+
+# AFFINE 
+# -----------------------------------
+num_neighbors_affine: 
+redundancy_affine: 
+significance_affine: 
+num_required_neighbors_affine: 
+
+match_type_affine: affine
+search_radius_affine: 15000
+ransac_sample_size_affine: 4
+inlier_threshold_affine: 65.20
+regularization_weight_matching_affine: 0.0
+model_min_inliers_affine: 4
+min_inlier_ratio_affine: .001
+
+# SPLIT-AFFINE
+# -----------------------------------
+num_neighbors_split_affine: 
+redundancy_split_affine: 
+significance_split_affine: 
+num_required_neighbors_split_affine:  
+
+match_type_split_affine: split-affine
+search_radius_split_affine: 2173.49
+ransac_sample_size_split_affine: 4
+inlier_threshold_split_affine: 27.17
+regularization_weight_matching_split_affine: 0.0
+model_min_inliers_split_affine: 15
+min_inlier_ratio_split_affine: 0.0
+
+
+# SOLVER 
+# -----------------------------------
+
+damp: 1.0
+max_iterations: 10000
+max_allowed_error: .inf
+max_plateauwidth: 200
+min_matches: 3
+
+run_type_solver_affine: affine
+relative_threshold_affine: 3.5
+absolute_threshold_affine: 7.0
+max_cleanup_rounds_affine: 5
+regularization_weight_solver_affine: 0.0
+
+
+# SPLIT DATASET
+# -----------------------------------
+
+n5_path_split: ""
+point_density: 0
+min_points: 0
+max_points: 0
+error: 0.0
+exclude_radius: 0
+# target_image_size: [4352, 6528, 448]
+target_image_size: [3264, 4352, 448]
+target_overlap: [128, 128, 128]

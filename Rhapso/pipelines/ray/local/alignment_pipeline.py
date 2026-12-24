@@ -1,3 +1,6 @@
+import os
+os.environ["RAY_DEDUP_LOGS"] = "0"
+
 from Rhapso.pipelines.ray.interest_point_detection import InterestPointDetection
 from Rhapso.pipelines.ray.interest_point_matching import InterestPointMatching
 from Rhapso.pipelines.ray.solver import Solver
@@ -5,12 +8,14 @@ from Rhapso.pipelines.ray.split_dataset import SplitDataset
 from Rhapso.evaluation.matching_metrics import MatchingMetrics
 import yaml
 import ray
+from Rhapso.evaluation.detection_qc import DetectionQC
+from Rhapso.evaluation.qc.matching_qc import MatchingQC
 
 # Initialize Ray
 ray.init()
 
 # Point to param file
-PARAM_FILE_PATH = "Rhapso/pipelines/ray/param/alignment/exaSPIM_794495.yml"
+PARAM_FILE_PATH = "Rhapso/pipelines/ray/param/alignment/exaSPIM_860971.yml"
 
 # Load param file
 with open(PARAM_FILE_PATH, "r") as file:
@@ -33,7 +38,6 @@ interest_point_detection = InterestPointDetection(
     n5_output_file_prefix=config['n5_output_file_prefix'],
     combine_distance=config['combine_distance'],
     chunks_per_bound=config['chunks_per_bound'],
-    run_type=config['run_type'],
     max_spots=config['max_spots'],
     median_filter=config['median_filter'],
     overlap_only=config['overlap_only']
@@ -56,7 +60,7 @@ interest_point_matching_rigid = InterestPointMatching(
     min_inlier_ratio=config['min_inlier_ratio_rigid'],
     num_iterations=config['num_iterations_rigid'],
     regularization_weight=config['regularization_weight_matching_rigid'],
-    image_file_prefix=config['image_file_prefix'],
+    image_file_prefix=config['image_file_prefix']
 )             
 
 # INTEREST POINT MATCHING AFFINE
@@ -76,7 +80,7 @@ interest_point_matching_affine = InterestPointMatching(
     min_inlier_ratio=config['min_inlier_ratio_affine'],
     num_iterations=config['num_iterations_affine'],
     regularization_weight=config['regularization_weight_matching_affine'],
-    image_file_prefix=config['image_file_prefix'],
+    image_file_prefix=config['image_file_prefix']
 )
 
 # INTEREST POINT MATCHING SPLIT AFFINE
@@ -96,7 +100,7 @@ interest_point_matching_split_affine = InterestPointMatching(
     min_inlier_ratio=config['min_inlier_ratio_split_affine'],
     num_iterations=config['num_iterations_split_affine'],
     regularization_weight=config['regularization_weight_matching_split_affine'],
-    image_file_prefix=config['image_file_prefix'],
+    image_file_prefix=config['image_file_prefix']
 )
 
 # SOLVER RIGID
@@ -198,20 +202,59 @@ metrics_split_affine = MatchingMetrics(
     solver_history_path=config["solver_history_path_split_affine"],
 )
 
+detection_qc = DetectionQC(
+    xml_file_path=config["xml_output_file_path"],
+    alignment_base=config["n5_output_file_prefix"],
+    image_file_prefix=config["image_file_prefix"],
+    downsample_xyz=config["detection_qc_downsample_xyz"],
+)
+
+matching_qc_rigid = MatchingQC(
+    pre_xml_path=config["xml_file_path_solver_rigid"],
+    post_xml_path=config["xml_file_path_output_rigid"],
+    alignment_base=config["n5_matching_output_path"],
+    image_file_prefix=config["image_file_prefix"],
+    downsample_xyz=config["matching_qc_downsample_xyz"],
+    match_type=config["match_type_rigid"],
+)
+
+matching_qc_affine = MatchingQC(
+    pre_xml_path=config["xml_file_path_solver_affine"],
+    post_xml_path=config["xml_file_path_output_affine"],
+    alignment_base=config["n5_matching_output_path"],
+    image_file_prefix=config["image_file_prefix"],
+    downsample_xyz=config["matching_qc_downsample_xyz"],
+    match_type=config["match_type_affine"],
+)
+
+matching_qc_split_affine = MatchingQC(
+    pre_xml_path=config["xml_file_path_solver_split_affine"],
+    post_xml_path=config["xml_file_path_output_split_affine"],
+    alignment_base=config["n5_matching_output_path"],
+    image_file_prefix=config["image_file_prefix"],
+    downsample_xyz=config["matching_qc_downsample_xyz"],
+    match_type=config["match_type_split_affine"],
+    point_label="beads_split",
+    split=True,
+)
+
 # Pipeline Entry
-print("-----STARTING ALIGNMENT PIPELINE------")
-interest_point_detection.run()
-print("-----STARTING RIGID-----")
-interest_point_matching_rigid.run()
-solver_rigid.run()
-metrics_rigid.run()
-print("-----STARTING AFFINE-----")
-interest_point_matching_affine.run()
-solver_affine.run()
-metrics_affine.run()
-print("-----STARTING SPLIT AFFINE-----")
-split_dataset.run()
-interest_point_matching_split_affine.run()
-solver_split_affine.run()
-metrics_split_affine.run()
-print("-----ALIGNMENT PIPELINE DONE------")
+# print("-----STARTING ALIGNMENT PIPELINE------")
+# interest_point_detection.run()
+# detection_qc.run()
+# print("-----STARTING RIGID-----")
+# interest_point_matching_rigid.run()
+# solver_rigid.run()
+# metrics_rigid.run()
+# matching_qc_rigid.run()
+# print("-----STARTING AFFINE-----")
+# interest_point_matching_affine.run()
+# solver_affine.run()
+# metrics_affine.run()
+# print("-----STARTING SPLIT AFFINE-----")
+# split_dataset.run()
+# interest_point_matching_split_affine.run()
+# solver_split_affine.run()
+# metrics_split_affine.run()
+matching_qc_split_affine.run()
+# print("-----ALIGNMENT PIPELINE DONE------")

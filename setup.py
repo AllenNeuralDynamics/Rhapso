@@ -38,6 +38,9 @@ setup(
         's3fs==2024.12.0',
         'boto3==1.35.92',
         'ray[default]==2.9.1',
+        'numpy==1.26.4',
+        'pyarrow==20.0.0',
+        'protobuf==4.23.4',
     ],
     python_requires='>=3.11',
     classifiers=[

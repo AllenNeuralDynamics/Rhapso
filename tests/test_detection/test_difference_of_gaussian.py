@@ -7,7 +7,7 @@ from scipy.ndimage import map_coordinates
 from memory_profiler import profile
 
 
-from Rhapso.detection.difference_of_gaussian import DifferenceOfGaussian
+from Rhapso.detection.difference_of_gaussian_normalized import DifferenceOfGaussian
 
 
 class TestDifferenceOfGaussian(unittest.TestCase):

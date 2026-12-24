@@ -74,17 +74,15 @@ def filter_spimdata_xml(input_path: str, output_path: str) -> None:
 if __name__ == "__main__":
     # Hard-coded ranges (inclusive)
     KEEP_RANGES = [
-        (5,5),
-        (9,9),
-        # (14,14),
-        # (18,18),
-        # (12,13)
+        (27, 36),
+        (42, 51),
+        (59, 68),
+        (79, 88),
+        (101, 110),
+        (126, 135)
     ]
 
-    INPUT_XML = "/Users/sean.fite/Desktop/dataset.xml"
-    OUTPUT_XML = "/Users/sean.fite/Desktop/dataset-kept-2-tiles.xml"
+    INPUT_XML = "/Users/sean.fite/Desktop/channel_488-s5-r2.xml"
+    OUTPUT_XML = "/Users/sean.fite/Desktop/channel_488-s5-r2-kept.xml"
 
     filter_spimdata_xml(INPUT_XML, OUTPUT_XML)
-
-
-    # python -m Rhapso.eval.filter_tiles_from_xml

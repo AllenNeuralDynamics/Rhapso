@@ -21,6 +21,23 @@ class GeneratePairs:
         
         return i
     
+    def merge_sets(self, v_sets, pair_sets, i1, i2):
+        """
+        Merge two connected components and their existing pairs.
+        """
+        keep, remove = sorted((i1, i2))
+
+        for view in v_sets[remove]:
+            if view not in v_sets[keep]:
+                v_sets[keep].append(view)
+
+        pair_sets[keep].extend(pair_sets[remove])
+
+        del v_sets[remove]
+        del pair_sets[remove]
+
+        return pair_sets, v_sets
+    
     def subsets(self, pairs):
         """
         Cluster views into connected components based on the given pairs
@@ -30,14 +47,7 @@ class GeneratePairs:
         pair_sets: list[list[tuple]] = []       
         groups = None
 
-        counter = 0
-
         for pair_a, pair_b in pairs:
-            
-            counter += 1
-            if counter == 100:
-                break
-            
             i1 = self.set_id(pair_a, v_sets)
             i2 = self.set_id(pair_b, v_sets)
 
@@ -51,7 +61,8 @@ class GeneratePairs:
                 v_sets.append(v_set)
                 pair_sets.append(pair_set)
             
-            elif i1 >= 0 and i2 == 0:
+            # elif i1 >= 0 and i2 == 0:
+            elif i1 == -1 and i2 >= 0:
                 v_sets[i2].append(pair_a)
                 pair_sets[i2].append((pair_a, pair_b))
             
@@ -63,6 +74,7 @@ class GeneratePairs:
                 pair_sets[i1].append((pair_a, pair_b))
             
             else:
+                pair_sets[i1].append((pair_a, pair_b))
                 pair_sets, v_sets = self.merge_sets(v_sets, pair_sets, i1, i2)
         
         for view in views:
@@ -265,35 +277,6 @@ class GeneratePairs:
             "views": views,
         }
     
-    # def setup_groups(self):
-    #     """
-    #     Group views by timepoint and generate all unique unordered intra-timepoint pairs
-    #     """
-    #     views = list(self.data_global['viewsInterestPoints'].keys())
-
-    #     # Group views by timepoint
-    #     timepoint_groups = {}
-    #     for view in views:
-    #         timepoint, _ = view
-    #         if timepoint not in timepoint_groups:
-    #             timepoint_groups[timepoint] = []
-    #         timepoint_groups[timepoint].append(view)
-
-    #     # Create pairs within each timepoint
-    #     pairs = []
-    #     for timepoint, timepoint_views in timepoint_groups.items():
-    #         for i in range(len(timepoint_views)):
-    #             for j in range(i + 1, len(timepoint_views)):
-    #                 pairs.append((timepoint_views[i], timepoint_views[j]))
-
-    #     return {
-    #         'groups': timepoint_groups,
-    #         'pairs': pairs,
-    #         'rangeComparator': None,
-    #         'subsets': None,
-    #         'views': views
-    #     }
-    
     def as_list(self, x):
         return x if isinstance(x, list) else [x]
 
@@ -328,6 +311,7 @@ class GeneratePairs:
         if self.match_type == "split-affine":
             setup = self.setup_groups_split()
             setup = self.subsets(setup)
+
         else:
             setup = self.setup_groups()
 

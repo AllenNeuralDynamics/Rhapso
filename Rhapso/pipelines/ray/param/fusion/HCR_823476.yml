@@ -22,7 +22,6 @@ multiscale_chunk_size: [128, 128, 128]                                          
 voxel_size: [0.4586981717240068, 0.0920179382864407, 0.0920179382864407]        # ZYX
 n_lvls: 6                                                                       # Including base level
 scale_factor: [[1, 2, 2], [1, 2, 2], [2, 2, 2], [2, 2, 2], [2, 2, 2]]           # ZYX
-target_block_size_mb: 256
 base_level: 0
 
 # NG LINK GENERATOR

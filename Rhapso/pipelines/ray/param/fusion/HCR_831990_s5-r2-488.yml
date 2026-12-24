@@ -1,0 +1,34 @@
+# SHARED
+# -----------------------------------
+compressor_cname: "zstd"                 # zstd, lz4, lz4hc, zlib, blosclz, snappy
+compressor_clevel: 6                     # 0-9
+compressor_shuffle: "bitshuffle"         # noshuffle, shuffle, bitshuffle
+
+# AFFINE FUSION
+# -----------------------------------
+aligned_xml_path: "s3://aind-scratch-data/sean.fite/r2r/HCR_831990/pair2/channel_488-s5-r2-kept.xml"
+zarr_input_prefix: "s3://aind-open-data/HCR_831990-s5-r2_2026-06-23_00-00-05_processed_2026-06-28_18-56-21/image_radial_correction"
+output_path: "s3://aind-scratch-data/sean.fite/r2r/HCR_831990/pair2/488-s5-r2/fused.zarr" 
+block_size: [512, 512, 384]           # xyz
+output_block_size: [256, 256, 128]    # xyz - needs to be smaller than block size
+intensity_range: [0, 65535]           # UINT16 default
+overlap_strategy: "avg_blend"         # avg_blend, lowest_view_wins, max_blend
+output_zarr_version: 2                # 2, 3
+
+# MULTISCALE
+# -----------------------------------
+multiscale_zarr_path: "s3://aind-scratch-data/sean.fite/r2r/HCR_831990/pair2/488-s5-r2/fused.zarr"
+multiscale_chunk_size: [128, 128, 128]                                                     # ZYX
+voxel_size: [0.48, 0.11502242285805087, 0.11502242285805087]                               # ZYX
+n_lvls: 6                                                                       # Including base level
+scale_factor: [[1, 2, 2], [1, 2, 2], [2, 2, 2], [2, 2, 2], [2, 2, 2]]           # ZYX
+base_level: 0
+
+# NG LINK GENERATOR
+# -----------------------------------
+zarr_paths: [
+    "s3://aind-scratch-data/sean.fite/exaSPIM_optimizations/720164-5/fusion/fused.zarr/",
+]
+json_upload_path: "s3://aind-scratch-data/sean.fite/new-test/HCR_000000-s107-ls1_2026-01-23_00-00-00_processed_2026-01-24_06-00-53/fusion/fused_ng.json"
+vmin: 90
+vmax: 400

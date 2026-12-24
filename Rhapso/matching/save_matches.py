@@ -8,14 +8,16 @@ class SaveMatches:
     Save matched corresponding interest points into Parquet/JSON.
     """
 
-    def __init__(self, all_results, n5_output_path, data_global, match_type):
+    def __init__(self, all_results, n5_output_path, data_global, match_type, dropped_candidates):
         self.all_results = all_results
         self.alignment_output_prefix = str(n5_output_path).rstrip("/")
         self.data_global = data_global
         self.match_type = match_type
+        self.dropped_candidates = dropped_candidates
         self.match_index_rows = []
         self.manifest_matches = {}
         self.manifest_id_maps = {}
+        self.manifest_dropped_candidates = {}
 
     def join_uri(self, *parts):
         return "/".join(
@@ -61,6 +63,15 @@ class SaveMatches:
 
     def target_key(self, timepoint, setup, label):
         return f"{int(timepoint)},{int(setup)},{label}"
+    
+    def dropped_candidates_relative_path(self, timepoint, setup, label):
+        return (
+            f"matches/"
+            f"timepoint={int(timepoint)}/"
+            f"setup={int(setup)}/"
+            f"label={label}/"
+            f"dropped_candidates.parquet"
+        )
 
     def correspondence_relative_path(self, timepoint, setup, label):
         return (
@@ -83,33 +94,48 @@ class SaveMatches:
     def labels_for_view(self, timepoint, setup):
         labels = self.data_global["viewsInterestPoints"][(timepoint, setup)]["label"]
         return labels if isinstance(labels, list) else [labels]
-
-    def group_results(self):
+    
+    def group_results(self, results):
         grouped = defaultdict(list)
 
-        for idx_a, _, view_a, label_a, idx_b, _, view_b, label_b in self.all_results:
+        def is_match(item):
+            return (
+                isinstance(item, (list, tuple))
+                and len(item) == 8
+                and isinstance(item[2], str)
+                and isinstance(item[6], str)
+            )
+
+        def iter_matches(items):
+            for item in items:
+                if is_match(item):
+                    yield item
+                elif isinstance(item, (list, tuple)):
+                    yield from iter_matches(item)
+                else:
+                    raise ValueError(f"Unexpected match result: {type(item)}")
+
+        for match in iter_matches(results):
+            idx_a, _, view_a, label_a, idx_b, _, view_b, label_b = match
+
             tp_a, setup_a = self.parse_view(view_a)
             tp_b, setup_b = self.parse_view(view_b)
 
-            grouped[(view_a, label_a)].append(
-                {
-                    "source_point_id": int(idx_a),
-                    "target_point_id": int(idx_b),
-                    "target_timepoint": int(tp_b),
-                    "target_setup": int(setup_b),
-                    "target_label": str(label_b),
-                }
-            )
+            grouped[(view_a, label_a)].append({
+                "source_point_id": int(idx_a),
+                "target_point_id": int(idx_b),
+                "target_timepoint": int(tp_b),
+                "target_setup": int(setup_b),
+                "target_label": str(label_b),
+            })
 
-            grouped[(view_b, label_b)].append(
-                {
-                    "source_point_id": int(idx_b),
-                    "target_point_id": int(idx_a),
-                    "target_timepoint": int(tp_a),
-                    "target_setup": int(setup_a),
-                    "target_label": str(label_a),
-                }
-            )
+            grouped[(view_b, label_b)].append({
+                "source_point_id": int(idx_b),
+                "target_point_id": int(idx_a),
+                "target_timepoint": int(tp_a),
+                "target_setup": int(setup_a),
+                "target_label": str(label_a),
+            })
 
         return grouped
 
@@ -170,17 +196,24 @@ class SaveMatches:
         df["target_label"] = df["target_label"].astype("string")
 
         return df
-
-    def save_one_view_label(self, timepoint, setup, label, matches):
-        id_map = self.build_id_map(matches)
+    
+    def save_one_view_label(self, timepoint, setup, label, matches, dropped_candidates):
+        id_map = self.build_id_map(matches + dropped_candidates)
         corr_df = self.correspondence_dataframe(matches, id_map)
+        dropped_df = self.correspondence_dataframe(dropped_candidates, id_map)
 
         corr_rel_path = self.correspondence_relative_path(timepoint, setup, label)
+        dropped_rel_path = self.dropped_candidates_relative_path(timepoint, setup, label)
         id_map_rel_path = self.id_map_relative_path(timepoint, setup, label)
 
         self.write_parquet(
             self.join_uri(self.alignment_output_prefix, corr_rel_path),
             corr_df,
+        )
+
+        self.write_parquet(
+            self.join_uri(self.alignment_output_prefix, dropped_rel_path),
+            dropped_df,
         )
 
         self.write_json(
@@ -190,6 +223,7 @@ class SaveMatches:
 
         key = self.view_label_key(timepoint, setup, label)
         self.manifest_matches[key] = corr_rel_path
+        self.manifest_dropped_candidates[key] = dropped_rel_path
         self.manifest_id_maps[key] = id_map_rel_path
 
         self.match_index_rows.append(
@@ -198,17 +232,21 @@ class SaveMatches:
                 "setup": int(setup),
                 "label": str(label),
                 "correspondences_path": corr_rel_path,
+                "dropped_candidates_path": dropped_rel_path,
                 "id_map_json_path": id_map_rel_path,
                 "num_correspondences": int(len(corr_df)),
+                "num_dropped_candidates": int(len(dropped_df)),
                 "num_target_views": int(len(id_map)),
             }
         )
 
     def save_correspondences(self):
-        grouped = self.group_results()
+        grouped = self.group_results(self.all_results)
+        dropped_grouped = self.group_results(self.dropped_candidates)
 
         self.match_index_rows = []
         self.manifest_matches = {}
+        self.manifest_dropped_candidates = {}
         self.manifest_id_maps = {}
 
         for timepoint, setup in self.data_global["viewsInterestPoints"].keys():
@@ -216,7 +254,8 @@ class SaveMatches:
 
             for label in self.labels_for_view(timepoint, setup):
                 matches = grouped.get((view, label), [])
-                self.save_one_view_label(timepoint, setup, label, matches)
+                dropped_candidates = dropped_grouped.get((view, label), [])
+                self.save_one_view_label(timepoint, setup, label, matches, dropped_candidates)
 
         index_df = pd.DataFrame(
             self.match_index_rows,
@@ -225,8 +264,10 @@ class SaveMatches:
                 "setup",
                 "label",
                 "correspondences_path",
+                "dropped_candidates_path",
                 "id_map_json_path",
                 "num_correspondences",
+                "num_dropped_candidates",
                 "num_target_views",
             ],
         )
@@ -235,8 +276,10 @@ class SaveMatches:
         index_df["setup"] = index_df["setup"].astype("int32")
         index_df["label"] = index_df["label"].astype(str)
         index_df["correspondences_path"] = index_df["correspondences_path"].astype(str)
+        index_df["dropped_candidates_path"] = index_df["dropped_candidates_path"].astype(str)
         index_df["id_map_json_path"] = index_df["id_map_json_path"].astype(str)
         index_df["num_correspondences"] = index_df["num_correspondences"].astype("int64")
+        index_df["num_dropped_candidates"] = index_df["num_dropped_candidates"].astype("int64")
         index_df["num_target_views"] = index_df["num_target_views"].astype("int64")
 
         self.write_parquet(
@@ -247,13 +290,14 @@ class SaveMatches:
     def save_manifest(self):
         manifest = {
             "format": "rhapso-matches",
-            "format_version": 1,
+            "format_version": 2,
             "match_type": self.match_type,
             "storage": {
                 "match_index": "matches/match_index.parquet",
                 "matches_root": "matches/",
             },
             "correspondences": self.manifest_matches,
+            "dropped_candidates": self.manifest_dropped_candidates,
             "id_maps": self.manifest_id_maps,
         }
 

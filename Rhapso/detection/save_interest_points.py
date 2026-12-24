@@ -104,23 +104,19 @@ class SaveInterestPoints:
         setup = int(setup_part.split(":")[1].strip())
 
         return timepoint, setup
-
+    
     def points_for_view_to_dataframe(self, view_id):
-        """
-        Convert consolidated_data[view_id] into a flat point table
-        """
         points_for_view = self.consolidated_data.get(view_id, [])
 
         if len(points_for_view) == 0:
-            return pd.DataFrame(
-                {
-                    "point_id": pd.Series(dtype="uint64"),
-                    "x": pd.Series(dtype="float64"),
-                    "y": pd.Series(dtype="float64"),
-                    "z": pd.Series(dtype="float64"),
-                    "intensity": pd.Series(dtype="float32"),
-                }
-            )
+            return pd.DataFrame({
+                "point_id": pd.Series(dtype="uint64"),
+                "x": pd.Series(dtype="float64"),
+                "y": pd.Series(dtype="float64"),
+                "z": pd.Series(dtype="float64"),
+                "intensity": pd.Series(dtype="float32"),
+                "context": pd.Series(dtype="object"),
+            })
 
         coords = np.asarray(
             [point[0] for point in points_for_view],
@@ -132,17 +128,21 @@ class SaveInterestPoints:
             dtype=np.float32,
         )
 
-        num_points = coords.shape[0]
+        contexts = [
+            np.asarray(point[2], dtype=np.float32).tolist()
+            for point in points_for_view
+        ]
 
-        return pd.DataFrame(
-            {
-                "point_id": np.arange(num_points, dtype=np.uint64),
-                "x": coords[:, 0].astype(np.float64, copy=False),
-                "y": coords[:, 1].astype(np.float64, copy=False),
-                "z": coords[:, 2].astype(np.float64, copy=False),
-                "intensity": intensities.astype(np.float32, copy=False),
-            }
-        )
+        num_points = len(coords)
+
+        return pd.DataFrame({
+            "point_id": np.arange(num_points, dtype=np.uint64),
+            "x": coords[:, 0],
+            "y": coords[:, 1],
+            "z": coords[:, 2],
+            "intensity": intensities,
+            "context": contexts,
+        })
 
     def point_relative_path(self, timepoint, setup, label):
         return (

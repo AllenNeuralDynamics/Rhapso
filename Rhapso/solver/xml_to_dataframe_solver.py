@@ -8,44 +8,54 @@ XML to Dataframe Solver is a Solver specific XML parsing tool
 class XMLToDataFrameSolver:
     def __init__(self, xml_file):
         self.xml_content = xml_file
-    
+
     def parse_image_loader_zarr(self, root):
         """
-        Parses image loader configuration from a Zarr file's XML structure and constructs a DataFrame containing the 
-        metadata for each image group.
+        Parses Zarr image-loader metadata into a DataFrame.
         """
         image_loader_data = []
 
+        setup_channels = {
+            vs.findtext("id"): vs.findtext("attributes/channel")
+            for vs in root.findall(".//ViewSetups/ViewSetup")
+        }
+
         for il in root.findall(".//ImageLoader/zgroups/zgroup"):
             view_setup = il.get("setup")
-
-            # Some XMLs use "timepoint"; newer/alternate ones may use "tp"
             timepoint = il.get("timepoint") or il.get("tp")
-
-            # Some XMLs store path as child text; others store it as an attribute
-            path_node = il.find("path")
-            file_path = il.get("path") or (path_node.text if path_node is not None else None)
+            file_path = (il.get("path") or il.findtext("path") or "").strip()
 
             if not file_path:
                 raise ValueError(
-                    "[XMLToDataFrame] Missing zgroup path. Expected either "
+                    "[XMLToDataFrameSolver] Missing zgroup path. Expected either "
                     "<zgroup path='...'> or <zgroup><path>...</path></zgroup>. "
                     f"zgroup attributes={il.attrib}"
                 )
 
-            if "_ch_" not in file_path:
-                raise ValueError(
-                    f"[XMLToDataFrame] Could not parse channel from file_path={file_path!r}. "
-                    "Expected path to contain '_ch_'."
+            if "_ch_" in file_path:
+                channel = (
+                    file_path.split("_ch_", 1)[1]
+                    .replace(".ome.zarr", "")
+                    .replace(".zarr", "")
+                    .split("/", 1)[0]
                 )
+            elif file_path.startswith("ch_"):
+                channel = (
+                    file_path.split("/", 1)[0]
+                    .removeprefix("ch_")
+                    .replace(".ome.zarr", "")
+                    .replace(".zarr", "")
+                )
+            else:
+                channel = setup_channels.get(view_setup)
 
-            channel_part = file_path.split("_ch_", 1)[1]
-            channel = (
-                channel_part
-                .replace(".ome.zarr", "")
-                .replace(".zarr", "")
-                .split("/", 1)[0]
-            )
+                if channel is None:
+                    raise ValueError(
+                        "[XMLToDataFrameSolver] Could not determine channel for "
+                        f"setup={view_setup!r}, zgroup path={file_path!r}. "
+                        "Expected the path to contain '_ch_', begin with 'ch_', "
+                        "or the corresponding ViewSetup to define attributes/channel."
+                    )
 
             image_loader_data.append(
                 {

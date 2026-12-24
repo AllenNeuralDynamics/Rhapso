@@ -10,17 +10,64 @@ class XMLToDataFrameSplit:
 
     def parse_image_loader_zarr(self, root):
         """
-        Parses image loader configuration from a Zarr file's XML structure and constructs a DataFrame containing the 
-        metadata for each image group.
+        Parses Zarr image-loader metadata into a DataFrame.
         """
         image_loader_data = []
 
+        setup_channels = {
+            vs.findtext("id"): vs.findtext("attributes/channel")
+            for vs in root.findall(".//ViewSetups/ViewSetup")
+        }
+
         for il in root.findall(".//ImageLoader/zgroups/zgroup"):
             view_setup = il.get("setup")
-            timepoint = il.get("timepoint")
-            file_path = il.find("path").text if il.find("path") is not None else None
+            timepoint = il.get("timepoint") or il.get("tp")
+            file_path = (il.get("path") or il.findtext("path") or "").strip()
 
-            channel = file_path.split("_ch_", 1)[1].split(".ome.zarr", 1)[0]
+            if view_setup is None:
+                raise ValueError(
+                    "[XMLToDataFrameSplit] Missing setup ID in zgroup. "
+                    f"zgroup attributes={il.attrib}"
+                )
+
+            if timepoint is None:
+                raise ValueError(
+                    "[XMLToDataFrameSplit] Missing timepoint in zgroup. "
+                    "Expected either 'timepoint' or 'tp'. "
+                    f"zgroup attributes={il.attrib}"
+                )
+
+            if not file_path:
+                raise ValueError(
+                    "[XMLToDataFrameSplit] Missing zgroup path. Expected either "
+                    "<zgroup path='...'> or <zgroup><path>...</path></zgroup>. "
+                    f"zgroup attributes={il.attrib}"
+                )
+
+            if "_ch_" in file_path:
+                channel = (
+                    file_path.split("_ch_", 1)[1]
+                    .replace(".ome.zarr", "")
+                    .replace(".zarr", "")
+                    .split("/", 1)[0]
+                )
+            elif file_path.startswith("ch_"):
+                channel = (
+                    file_path.split("/", 1)[0]
+                    .removeprefix("ch_")
+                    .replace(".ome.zarr", "")
+                    .replace(".zarr", "")
+                )
+            else:
+                channel = setup_channels.get(view_setup)
+
+                if channel is None:
+                    raise ValueError(
+                        "[XMLToDataFrameSplit] Could not determine channel for "
+                        f"setup={view_setup!r}, zgroup path={file_path!r}. "
+                        "Expected the path to contain '_ch_', begin with 'ch_', "
+                        "or the matching ViewSetup to contain attributes/channel."
+                    )
 
             image_loader_data.append(
                 {
