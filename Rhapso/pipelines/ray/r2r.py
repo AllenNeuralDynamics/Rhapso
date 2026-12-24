@@ -4,7 +4,7 @@ from Rhapso.r2r.xml_prep import XMLPrep
 from Rhapso.r2r.registration_and_alignment import RegistrationAndAlignment
 from Rhapso.r2r.create_displacement_field import CreateDisplacementField
 from Rhapso.r2r.prewarp_moving_inputs import PrewarpMovingInputs
-from Rhapso.evaluation.post_prewarp_qc import PostPrewarpQC
+from Rhapso.evaluation.r2r.post_prewarp_qc import PostPrewarpQC
 
 class R2R:
     def __init__(self, fixed_root, moving_root, output_dir, alignment_config, 

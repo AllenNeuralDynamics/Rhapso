@@ -1,13 +1,14 @@
 """Pre/post-solver QC coordinator; public MatchingQC API."""
 
-from Rhapso.evaluation.detection_qc import _join_uri
+from .detection_qc import _join_uri
 from .matching_qc_common import MatchingQCCommon
 from .matching_statistics import MatchingStatisticsMixin
 from .matching_baseline_qc import MatchingBaselineQCMixin
 from .matching_mosaic_qc import MatchingMosaicQCMixin
 from .split_original_qc import SplitOriginalQCMixin
 from .alignment_decision_qc import AlignmentDecisionQCMixin
-
+from .overlap_error_grid_qc import run_overlap_error_grid
+from .deformation_grid_qc import run_deformation_grid
 
 class MatchingQC(
     AlignmentDecisionQCMixin,
@@ -52,12 +53,14 @@ class MatchingQC(
         use_ray=True,
         split=False,
         *,
+        solver_metrics_path,
         checks=None,
         original_overlaps_per_page=6,
         decision_options=None,
     ):
         self.pre_xml_path = str(pre_xml_path)
         self.post_xml_path = str(post_xml_path)
+        self.solver_metrics_path = str(solver_metrics_path)
 
         requested_type = (
             None
@@ -168,7 +171,10 @@ class MatchingQC(
         self._split_sources = {}
         self._prepared_sources = {}
 
-        self.checks = self._normalize_checks(checks)
+        self.checks = tuple(
+            check for check in self._normalize_checks(checks)
+            if check != "decision" or self.split
+        )
 
         self.decision_options = (
             {} if decision_options is None else dict(decision_options)
@@ -223,6 +229,9 @@ class MatchingQC(
         return selected
 
     def run(self):
+        run_overlap_error_grid(self)
+        run_deformation_grid(self)
+
         if self.split:
             if "decision" not in self.checks:
                 return self._run_original_split_qc()

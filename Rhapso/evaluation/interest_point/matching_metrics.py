@@ -48,6 +48,7 @@ class MatchingMetrics:
         self.affine_sanity_condition_excess_scale = 0.20
 
         self.rejected_edge_keys = set()
+        self.rejected_match_keys = set()
 
     # ==============================================================================
     # IO
@@ -204,8 +205,10 @@ class MatchingMetrics:
 
     def read_correspondences(self, index, setup, label=None):
         """
-        Read every correspondence table registered for one setup and label.
+        Read correspondence tables for one setup and label, excluding
+        solver-rejected links and individual matches before point lookup.
         """
+        setup = int(setup)
         label = self.match_label if label is None else str(label)
         rows = index[
             (index["timepoint"].astype(int) == self.timepoint)
@@ -219,7 +222,38 @@ class MatchingMetrics:
             chunks.append(self.read_parquet(self.resolve_uri(self.alignment_base, path)))
         if not chunks:
             return pd.DataFrame()
-        return pd.concat(chunks, ignore_index=True)
+
+        corr = pd.concat(chunks, ignore_index=True)
+        if corr.empty:
+            return corr
+
+        # Match the solver and MatchingQC: real correspondences are within
+        # one timepoint and one shared point label.
+        corr = corr[
+            (corr["target_timepoint"].astype(int) == self.timepoint)
+            & (corr["target_label"].astype(str) == label)
+        ]
+
+        if corr.empty or not (self.rejected_edge_keys or self.rejected_match_keys):
+            return corr
+
+        keep = np.fromiter(
+            (
+                self.edge_key(setup, target_setup) not in self.rejected_edge_keys
+                and self.match_key(
+                    setup, label, source_id,
+                    target_setup, label, target_id,
+                ) not in self.rejected_match_keys
+                for target_setup, source_id, target_id in zip(
+                    corr["target_setup"],
+                    corr["source_point_id"],
+                    corr["target_point_id"],
+                )
+            ),
+            dtype=bool,
+            count=len(corr),
+        )
+        return corr.loc[keep]
 
     def read_direction(self, manifest, index, source_setup, target_setup, label=None):
         label = self.match_label if label is None else str(label)
@@ -260,47 +294,85 @@ class MatchingMetrics:
     def edge_key(self, setup_a, setup_b):
         return tuple(sorted((int(setup_a), int(setup_b))))
 
-    def load_rejected_edge_keys(self):
+    def match_key(self, setup_a, label_a, id_a, setup_b, label_b, id_b):
+        """Canonical ID key, independent of correspondence direction."""
+        a = (int(setup_a), str(label_a), int(id_a))
+        b = (int(setup_b), str(label_b), int(id_b))
+        return a + b if a <= b else b + a
+
+    def load_solver_rejections(self):
+        """Load individual and whole-link rejections from every cleanup round."""
         if self.solver_history_path is None:
-            return set()
+            raise ValueError("solver_history_path is required for matching metrics")
 
         history_path = self.resolve_uri(
             self.alignment_base,
             self.solver_history_path,
         )
-
         history = self.read_json(history_path)
         history = history.get("validation_stats", history)
+        solve_stats = history["solve_metrics_per_tile"]
 
-        weak_edge_history = (
-            history
-            .get("solve_metrics_per_tile", {})
-            .get("weak_edge_rejection", {})
-        )
-
+        rejected_matches = set()
         rejected_edges = set()
 
-        for edge in weak_edge_history.get("rejected_edges", []):
-            edge_value = edge.get("edge_key")
+        def add_edges(edges):
+            for edge in edges:
+                if (
+                    int(edge["tp_a"]) != self.timepoint
+                    or int(edge["tp_b"]) != self.timepoint
+                ):
+                    continue
+                a, b = edge["edge_key"]
+                rejected_edges.add(self.edge_key(a, b))
 
-            if edge_value is None or len(edge_value) != 2:
-                continue
+        for cleanup in solve_stats["cleanup_history"]:
+            matches = cleanup.get("rejected_matches", [])
+            edges = cleanup.get("rejected_edges", [])
 
-            rejected_edges.add(
-                self.edge_key(edge_value[0], edge_value[1])
-            )
+            if cleanup["rejected"] > 0 and not matches and not edges:
+                raise ValueError(
+                    "Solver rejected matches but did not save their IDs."
+                )
+
+            for record in matches:
+                view_a, label_a, id_a, view_b, label_b, id_b = record["match_key"]
+
+                tp_a, setup_a = (
+                    int(part.split(": ")[1])
+                    for part in view_a.split(", ")
+                )
+                tp_b, setup_b = (
+                    int(part.split(": ")[1])
+                    for part in view_b.split(", ")
+                )
+
+                if tp_a != self.timepoint or tp_b != self.timepoint:
+                    continue
+
+                rejected_matches.add(
+                    self.match_key(setup_a, label_a, id_a, setup_b, label_b, id_b)
+                )
+
+            add_edges(edges)
+
+        # Also support the solver's aggregate whole-link rejection history.
+        add_edges(
+            solve_stats.get("weak_edge_rejection", {}).get("rejected_edges", [])
+        )
 
         print(
-            f"Loaded {len(rejected_edges)} solver-rejected edges "
-            f"from {history_path}"
+            f"Loaded {len(rejected_matches):,} solver-rejected matches and "
+            f"{len(rejected_edges):,} solver-rejected edges from {history_path}"
         )
 
         for edge in sorted(rejected_edges):
             print(f"  Excluding solver-rejected edge {edge}")
 
-        return rejected_edges
+        return rejected_matches, rejected_edges
     
     def saved_pairs(self, index, label=None):
+        """Return tile pairs with at least one retained correspondence."""
         label = self.match_label if label is None else str(label)
         pairs = set()
 
@@ -309,55 +381,16 @@ class MatchingMetrics:
             & (index["label"].astype(str) == label)
         ]
 
-        for _, row in rows.iterrows():
-            setup = int(row["setup"])
-
-            corr = self.read_parquet(
-                self.resolve_uri(
-                    self.alignment_base,
-                    row["correspondences_path"],
-                )
-            )
-
-            if len(corr) == 0:
+        for setup in rows["setup"].astype(int).unique():
+            corr = self.read_correspondences(index, setup, label=label)
+            if corr.empty:
                 continue
 
-            corr = corr[
-                corr["target_timepoint"].astype(int) == self.timepoint
-            ]
-
             for target in corr["target_setup"].astype(int).unique():
-                if target == setup:
-                    continue
-
-                edge = self.edge_key(setup, target)
-
-                if edge in self.rejected_edge_keys:
-                    continue
-
-                pairs.add(edge)
+                if target != setup:
+                    pairs.add(self.edge_key(setup, target))
 
         return sorted(pairs)
-
-    # def saved_pairs(self, index, label=None):
-    #     label = self.match_label if label is None else str(label)
-    #     pairs = set()
-    #     rows = index[
-    #         (index["timepoint"].astype(int) == self.timepoint)
-    #         & (index["label"].astype(str) == label)
-    #     ]
-    #     for _, row in rows.iterrows():
-    #         setup = int(row["setup"])
-    #         corr = self.read_parquet(
-    #             self.resolve_uri(self.alignment_base, row["correspondences_path"])
-    #         )
-    #         if len(corr) == 0:
-    #             continue
-    #         corr = corr[corr["target_timepoint"].astype(int) == self.timepoint]
-    #         for target in corr["target_setup"].astype(int).unique():
-    #             if target != setup:
-    #                 pairs.add(tuple(sorted((setup, int(target)))))
-    #     return sorted(pairs)
 
     def matching_labels(self, index, prefix):
         """
@@ -3673,7 +3706,6 @@ class MatchingMetrics:
             "rigid",
             "affine",
             "split-affine",
-            "translation"
         }:
             raise ValueError(
                 "match_type must be 'rigid', 'affine', "
@@ -3681,7 +3713,9 @@ class MatchingMetrics:
                 f"got {self.match_type!r}"
             )
 
-        self.rejected_edge_keys = self.load_rejected_edge_keys()
+        self.rejected_match_keys, self.rejected_edge_keys = (
+            self.load_solver_rejections()
+        )
 
         pre_root = self.load_xml(
             self.pre_xml_path

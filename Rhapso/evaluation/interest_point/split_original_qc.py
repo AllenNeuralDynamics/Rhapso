@@ -18,7 +18,7 @@ from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.collections import LineCollection
 from matplotlib.figure import Figure
 
-from Rhapso.evaluation.detection_qc import DetectionQC, Tile, _join_uri, _open_image_level
+from .detection_qc import DetectionQC, Tile, _join_uri, _open_image_level
 from .matching_qc_common import MatchingData, MatchingImages, _apply_transform
 
 

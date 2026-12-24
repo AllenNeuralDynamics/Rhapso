@@ -3,7 +3,7 @@
 import numpy as np
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
-from Rhapso.evaluation.detection_qc import _join_uri
+from .detection_qc import _join_uri
 
 
 class MatchingBaselineQCMixin:

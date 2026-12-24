@@ -19,7 +19,7 @@ from scipy.spatial import cKDTree, ConvexHull, Delaunay, QhullError
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
 
-from Rhapso.evaluation.detection_qc import DetectionQC, Tile, _join_uri, _open_image_level
+from .detection_qc import DetectionQC, Tile, _join_uri, _open_image_level
 
 
 def _apply(p, m):

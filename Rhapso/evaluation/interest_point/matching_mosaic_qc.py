@@ -8,7 +8,7 @@ from matplotlib import colormaps
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.collections import LineCollection
 from matplotlib.figure import Figure
-from Rhapso.evaluation.detection_qc import _join_uri
+from .detection_qc import _join_uri
 from .matching_qc_common import _apply_transform
 from .matching_qc_common import MatchingImages
 

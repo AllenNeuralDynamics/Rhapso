@@ -3,14 +3,14 @@ import subprocess
 from pathlib import Path
 
 from Rhapso.pipelines.ray.solver import Solver
-from Rhapso.evaluation.matching_metrics import MatchingMetrics
-from Rhapso.evaluation.detection_qc import DetectionQC
-from Rhapso.evaluation.qc.matching_qc import MatchingQC
+from Rhapso.evaluation.interest_point.matching_metrics import MatchingMetrics
+from Rhapso.evaluation.interest_point.detection_qc import DetectionQC
+from Rhapso.evaluation.interest_point.matching_qc import MatchingQC
 
 REMOTE_PYTHON = "/home/ubuntu/rhapso-py311/bin/python"
 REMOTE_CONFIG_PATH = "/tmp/rhapso_alignment.yml"
 CONFIG_PATH = (Path(__file__).resolve().parent.parent
-    / "param/alignment/exaSPIM_860971.yml"
+    / "param/interest_point/exaSPIM_860971.yml"
 ).as_posix()
 
 with open(CONFIG_PATH) as file:

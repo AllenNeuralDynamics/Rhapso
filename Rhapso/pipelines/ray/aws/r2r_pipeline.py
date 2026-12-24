@@ -1,0 +1,13 @@
+from Rhapso.pipelines.ray.r2r import R2R
+
+fixed_root = "s3://aind-open-data/HCR_831990-s5-r2_2026-06-23_00-00-05_processed_2026-06-28_18-56-21/fusion/ch_488/fused.zarr"
+moving_root = "s3://aind-open-data/HCR_831990-s5-ls2_2026-06-09_00-00-00_processed_2026-06-11_07-29-32/fusion/ch_405/fused.zarr"
+ 
+output_dir = "s3://aind-scratch-data/sean.fite/r2r/HCR_831990/pair2"
+alignment_config = "Rhapso/pipelines/ray/param/r2r/HCR_831990-s5.yml"
+block_shape_zyx = (128, 256, 256)
+field_level = 1
+output_level = 0
+
+pipeline = R2R(fixed_root, moving_root, output_dir, alignment_config, block_shape_zyx, field_level, output_level)
+pipeline.run()
