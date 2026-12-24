@@ -49,6 +49,7 @@ Questions or want to contribute? Please open an issue..
 ## Supported Features
 - **Interest Point Detection** - DOG based feature detection
 - **Interest Point Matching** - Descriptor based RANSAC to match feature points
+- **Phase Correlation Matching** - FFT based overlap registration for data without localisable features
 - **Global Optimization** - Align matched features between tile pairs globally
 - **Affine Fusion** - Fuse tiles using generated alignments up to affine
 - **Multiscale** - Add lower resolution scaling to dataset
@@ -153,7 +154,7 @@ On Windows, use the PowerShell environment creation and activation commands show
 
 Rhapso is driven by **pipeline scripts**.
 
-- Each pipeline script has at minimum an associated **param file** (e.g. in `Rhapso/pipelines/ray/param/`).
+- Each pipeline script requires an associated **xml and param file** (e.g. in `Rhapso/pipelines/ray/param/`).
 - If you are running on a cluster, you’ll also have a **Ray cluster config** (e.g. in `Rhapso/pipelines/ray/aws/config/`).
 
 A good way to get started:
@@ -169,14 +170,17 @@ A good way to get started:
    Update the `with open("...param.yml")` line so it reads your own parameter YAML.
    - [Run Locally w/ Ray](#run-locally-with-ray)
 
+4. **Generate your xml file**  
+   The XML file is how we define your input data. If you need to generate one, we have an example XML generator for zarr inputs at `Rhapso/util/generate_xml.py`.
+
 5. **(Optional) Point it to your cluster config**  
    If you’re using AWS/Ray, update the cluster config path.
    - [Run on AWS Cluster w/ Ray](#run-on-aws-cluster-with-ray)
 
-5. **Edit the params to match your dataset**  
+6. **Edit the params to match your dataset**  
    Paths, downsampling, thresholds, matching/solver settings, etc.
 
-6. **Run the pipeline**  
+7. **Run the pipeline**  
    The pipeline script will call the Rhapso components (detection, matching, solver, fusion) in the order defined in the script using the parameters you configured.
 
 ---
@@ -356,6 +360,60 @@ The ranges below are examples intended to explain the available parameters, what
 | `regularization_weight`   | RANSAC              | Weight applied to the regularization term                         | .05 - 1.0      |
 
 ```
+<br>
+
+### Phase Correlation
+
+An alternative to detection + matching for data whose signal is speckle or diffuse
+texture rather than localisable blobs. It measures a displacement in every overlap by
+FFT and writes the results as ordinary point correspondences, so the solver and fusion
+stages are unchanged. Set `use_phase_correlation: true` in the param file.
+
+Both `pc_method` values report `pc_min_peak` on the same scale, an NCC coefficient over
+the real overlap, so the gate means the same thing either way. They differ in how the lag
+is found: `ncc` scores every lag in the `pc_max_shift` box, while `phase` takes the
+strongest few peaks of a whitened FFT surface and scores only those. `phase` is the
+cheaper of the two, and its cost does not grow with `pc_max_shift`.
+
+`phase` reports no peak ratio and ignores `pc_min_peak_ratio`. A phase surface's peak
+height falls off with shift magnitude even when the shift is exactly right, so its
+runner-up is either a shoulder of the true peak (nearly the same NCC, so the ratio
+rejects good matches) or a noise artifact (near-zero NCC, so the ratio passes anything).
+Use `pc_min_peak` to gate `phase`, and `pc_method: ncc` if you need ambiguity rejection.
+
+```
+| Parameter                 | Feature / step   | What it does                                                        | Example range        |
+| :------------------------ | :--------------- | :------------------------------------------------------------------ | :------------------- |
+| `pc_method`               | Correlation      | `phase` locates by whitened FFT then scores by NCC; `ncc` scores every lag directly | phase, ncc         |
+| `pc_window`               | Correlation      | Hann window before the FFT, suppressing wrap-around edge energy      | true / false         |
+| `pc_channel_mode`         | Channel handling | `single` one channel, `mean` average, `magnitude` root-sum-of-squares | single, mean, magnitude |
+| `pc_channel`              | Channel handling | Which channel, when `pc_channel_mode` is `single`                    | 0 - N                |
+| `pc_cutout_mode`          | Sampling         | `single` one box per overlap, `grid` several spread through it        | single, grid         |
+| `pc_cutout_size`          | Sampling         | Box size in xyz voxels, grid mode                                    | [64,64,32] - [256,256,128] |
+| `pc_grid_counts`          | Sampling         | Boxes per axis. Needs > 1 per axis before an affine stage can fit    | [2,2,1] - [4,4,2]    |
+| `pc_max_cutout`           | Sampling         | Cap on the box size in single mode                                   | [512,512,256]        |
+| `pc_edge_margin`          | Masking          | Voxels trimmed from each tile edge; `[[0,0,0],[25,0,0]]` for low/high | [0,0,0] - [32,0,0]   |
+| `pc_peak_mode`            | Peak refinement  | `absolute` argmax, `centroid` weighted mean, `quadratic` Newton step | absolute, centroid, quadratic |
+| `pc_centroid_radius`      | Peak refinement  | Window radius for the weighted centroid                              | 1 - 4                |
+| `pc_min_peak`             | Quality gate     | Reject correlations weaker than this. An NCC coefficient for both methods | 0.05 - 0.4        |
+| `pc_min_peak_ratio`       | Quality gate     | Reject when a runner-up peak is comparable, i.e. ambiguous. Ignored by `phase` | 1.1 - 2.0     |
+| `pc_exclusion_radius`     | Quality gate     | Radius masked around a peak before looking for the next one          | 2 - 5                |
+| `pc_candidate_count`      | Correlation      | `phase` only: distinct phase peaks to score by NCC before picking one | 3 - 10              |
+| `pc_max_shift`            | Quality gate     | Reject shifts beyond this, in xyz voxels                             | [32,32,16] - [128,128,64] |
+| `pc_dsxy` / `pc_dsz`      | Optimization     | Downsampling used for the correlation reads                          | 1, 2, 4              |
+| `pc_min_matches_per_pair` | Graph pruning    | Drop a tile pair contributing fewer matches than this                | 1 - 4                |
+| `pc_qc_csv_path`          | QC               | Per-cutout diagnostics, readable by `evaluation/ph_corr_qc.py`       | path or null         |
+```
+
+> [!TIP]
+> Two settings interact with the solver in ways worth knowing. `pc_grid_counts` of
+> `[n, n, 1]` puts every cutout of an overlap in one plane, which is fine for a tile with
+> neighbours on several faces but rank deficient for a tile with only one neighbour --
+> keep at least 2 on the thin axis. And `pc_edge_margin` given as a single triple trims
+> *both* ends of each axis; since a seam is one tile's high edge against the other's low
+> edge, a large symmetric margin can consume the whole overlap. Use the `[low, high]`
+> form for one-sided artifacts like scan flyback.
+
 <br>
 
 ### Solver

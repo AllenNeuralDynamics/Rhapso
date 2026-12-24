@@ -1,7 +1,5 @@
 import zarr
 import numpy as np
-from bioio import BioImage
-import bioio_tifffile
 import dask.array as da
 import s3fs
 
@@ -9,22 +7,37 @@ import s3fs
 Image Reader loads and downsamples Zarr and TIFF OME data
 """
 
-class CustomBioImage(BioImage):
-    @property
-    def standard_metadata(self):
-        return self.reader.standard_metadata
 
-    @property
-    def scale(self):
-        return self.reader.scale
+def custom_bio_tiff_image(file_path):
+    """
+    Open a TIFF through bioio, exposing the reader's metadata properties.
 
-    @property
-    def time_interval(self):
-        return self.reader.time_interval
+    bioio is imported here rather than at module scope, and the subclass is built on
+    demand, so reading Zarr does not require a tiff reader to be installed. It used to:
+    `class CustomBioImage(BioImage)` at module level made bioio a hard import for every
+    consumer of this module, including the Zarr-only paths.
+    """
+    from bioio import BioImage
+    import bioio_tifffile
 
-    @property
-    def dimension_properties(self):
-        return self.reader.dimension_properties
+    class CustomBioImage(BioImage):
+        @property
+        def standard_metadata(self):
+            return self.reader.standard_metadata
+
+        @property
+        def scale(self):
+            return self.reader.scale
+
+        @property
+        def time_interval(self):
+            return self.reader.time_interval
+
+        @property
+        def dimension_properties(self):
+            return self.reader.dimension_properties
+
+    return CustomBioImage(file_path, reader=bioio_tifffile.Reader)
 
 class ImageReader:
     def __init__(self, file_type):
@@ -73,6 +86,52 @@ class ImageReader:
         
         return data
 
+    def open_zarr_array(self, file_path, storage_options=None):
+        """
+        Open a Zarr array, trying v3 then v2 stores and credentialed then anonymous access.
+
+        Extracted so other stages can reuse the same fallback chain instead of
+        reimplementing it -- see Rhapso/matching/tile_volume_reader.py.
+
+        `storage_options` is merged into the fsspec options. It is what lets a virtual
+        store be opened: an fsspec "reference" URL needs remote_protocol/remote_options
+        naming where the referenced chunks actually live, which cannot be inferred from
+        the URL alone.
+        """
+        full_path = str(file_path).rstrip("/")
+        root_path = full_path.replace("s3://", "", 1)
+
+        def open_zarr(anon):
+            options = {"anon": anon}
+
+            if storage_options:
+                options.update(storage_options)
+
+            # Zarr v3 path
+            if hasattr(zarr.storage, "FsspecStore"):
+                store = zarr.storage.FsspecStore.from_url(
+                    full_path,
+                    storage_options=options,
+                    read_only=True,
+                )
+                return zarr.open(store, mode="r")
+
+            # Zarr v2 path
+            s3 = s3fs.S3FileSystem(anon=anon)
+            store = s3fs.S3Map(root=root_path, s3=s3, check=False)
+            return zarr.open(store, mode="r")
+
+        try:
+            return open_zarr(anon=False)
+        except Exception:
+            return open_zarr(anon=True)
+
+    def open_tiff_stack(self, file_path):
+        """
+        Open a TIFF as a dask stack. Extracted alongside open_zarr_array for reuse.
+        """
+        return custom_bio_tiff_image(file_path).get_dask_stack()
+
     def fetch_image_data(self, record, dsxy, dsz):
         """
         Loads image chunk, downsamples it, and sub_chunks based on predefined intervals.
@@ -82,36 +141,13 @@ class ImageReader:
         interval_key = record['interval_key']
         offset = record['offset']
         lower_bound = record['lb']
-        
+
         # Create image pathways using Dask
         if self.file_type == "tiff":
-            img = CustomBioImage(file_path, reader=bioio_tifffile.Reader)
-            dask_array = img.get_dask_stack()[0, 0, 0, :, :, :]
+            dask_array = self.open_tiff_stack(file_path)[0, 0, 0, :, :, :]
 
         elif self.file_type == "zarr":
-            full_path = str(file_path).rstrip("/")
-            root_path = full_path.replace("s3://", "", 1)
-
-            def open_zarr(anon):
-                # Zarr v3 path
-                if hasattr(zarr.storage, "FsspecStore"):
-                    store = zarr.storage.FsspecStore.from_url(
-                        full_path,
-                        storage_options={"anon": anon},
-                        read_only=True,
-                    )
-                    return zarr.open(store, mode="r")
-
-                # Zarr v2 path
-                s3 = s3fs.S3FileSystem(anon=anon)
-                store = s3fs.S3Map(root=root_path, s3=s3, check=False)
-                return zarr.open(store, mode="r")
-
-            try:
-                zarr_array = open_zarr(anon=False)
-            except Exception:
-                zarr_array = open_zarr(anon=True)
-
+            zarr_array = self.open_zarr_array(file_path)
             dask_array = da.from_zarr(zarr_array)[0, 0, :, :, :]
 
         # Transpose from zyx to xyz

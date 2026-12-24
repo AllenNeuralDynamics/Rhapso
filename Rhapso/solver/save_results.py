@@ -58,15 +58,17 @@ class SaveResults:
             name = ET.SubElement(new_view_transform, 'Name')
             if self.run_type == "rigid":
                 name.text = 'RigidModel3D, lambda = 0.5'
+            elif self.run_type == "translation":
+                name.text = 'TranslationModel3D'
             elif self.run_type == "affine" or self.run_type == "split-affine":
                 name.text = 'AffineModel3D regularized with a RigidModel3D, lambda = 0.05'
             name.tail = "\n\t\t\t"
 
             affine = ET.SubElement(new_view_transform, 'affine')
-                 
+
             tile = next((tile for tile in self.tiles if tile['view'] == view), None)
             # model = (tile or {}).get('model', {}).get('regularized', {})
-            model_key = "b" if self.run_type == "rigid" else "regularized"
+            model_key = "b" if self.run_type in ("rigid", "translation") else "regularized"
             model = (tile or {}).get("model", {}).get(model_key, {})
             
             if not model or all(float(v) == 0.0 for v in model.values()):

@@ -3673,6 +3673,7 @@ class MatchingMetrics:
             "rigid",
             "affine",
             "split-affine",
+            "translation"
         }:
             raise ValueError(
                 "match_type must be 'rigid', 'affine', "
