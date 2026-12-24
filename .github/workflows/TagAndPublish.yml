@@ -6,7 +6,11 @@ on:
       - main
 
 permissions:
-  contents: write 
+  contents: write
+
+concurrency:
+  group: pypi-release
+  cancel-in-progress: false
 
 jobs:
   tag-and-publish:
@@ -18,55 +22,70 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Read version from setup.py
-        id: get_version
-        run: |
-          VERSION=$(python - << 'EOF'
-          import re, pathlib
-
-          text = pathlib.Path("setup.py").read_text()
-          m = re.search(r"version\s*=\s*['\"](\d+\.\d+\.\d+)['\"]", text)
-          if not m:
-              raise SystemExit("Could not find version=... in setup.py")
-          print(m.group(1))
-          EOF
-          )
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "Detected version: $VERSION"
-
-      - name: Create tag if needed
-        id: tag_step
-        run: |
-          VERSION="${{ steps.get_version.outputs.version }}"
-          TAG="v$VERSION"
-
-          if git rev-parse "$TAG" >/dev/null 2>&1; then
-            echo "Tag $TAG already exists, not creating a new one."
-            echo "created=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "Creating tag $TAG"
-            git tag "$TAG"
-            git push origin "$TAG"
-            echo "created=true" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Set up Python 3.11
-        if: steps.tag_step.outputs.created == 'true'
         uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
+          python-version: "3.11"
 
-      - name: Build package
-        if: steps.tag_step.outputs.created == 'true'
+      - name: Read release version from pyproject.toml
+        id: release
         run: |
-          cd ./Rhapso
-          pip install setuptools wheel
-          cd ..
-          python setup.py sdist bdist_wheel
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          import subprocess
+          import tomllib
+
+          with open("pyproject.toml", "rb") as file:
+              version = tomllib.load(file)["project"]["version"]
+
+          if not isinstance(version, str) or not version.strip():
+              raise SystemExit("project.version must be a nonempty string")
+
+          tag = f"v{version}"
+          subprocess.run(["git", "check-ref-format", f"refs/tags/{tag}"], check=True)
+          result = subprocess.run(
+              ["git", "show-ref", "--verify", "--quiet", f"refs/tags/{tag}"]
+          )
+          if result.returncode not in (0, 1):
+              raise SystemExit("Unable to check existing release tags")
+
+          publish = "false" if result.returncode == 0 else "true"
+          with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
+              output.write(f"version={version}\n")
+              output.write(f"tag={tag}\n")
+              output.write(f"publish={publish}\n")
+
+          print(f"Detected version: {version}")
+          print(f"Tag {tag} already exists; skipping release." if publish == "false"
+                else f"Preparing release {tag}.")
+          PY
+
+      - name: Install uv
+        if: steps.release.outputs.publish == 'true'
+        uses: astral-sh/setup-uv@v10
+        with:
+          version: "0.14.0"
+
+      - name: Check committed lockfile
+        if: steps.release.outputs.publish == 'true'
+        run: uv lock --check --python 3.11
+
+      - name: Build wheel and source distribution
+        if: steps.release.outputs.publish == 'true'
+        run: uv build --python 3.11
 
       - name: Publish on PyPI
-        if: steps.tag_step.outputs.created == 'true'
+        if: steps.release.outputs.publish == 'true'
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           verbose: true
           password: ${{ secrets.AIND_PYPI_TOKEN }}
+
+      - name: Tag successfully published release
+        if: steps.release.outputs.publish == 'true'
+        env:
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          git tag "$RELEASE_TAG" "$GITHUB_SHA"
+          git push origin "refs/tags/$RELEASE_TAG"
