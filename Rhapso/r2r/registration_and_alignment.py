@@ -7,11 +7,10 @@ import textwrap
 import xml.etree.ElementTree as ET
 from pathlib import Path
 import fsspec
-import yaml
 
 from Rhapso.r2r.xml_prep import XMLPrep
 from Rhapso.r2r.data_prep import DataPrep
-from Rhapso.evaluation.matching_metrics import MatchingMetrics
+from Rhapso.evaluation.interest_point.matching_metrics import MatchingMetrics
 from Rhapso.pipelines.ray.solver import Solver
 
 REMOTE_PYTHON = "/home/ubuntu/rhapso-py311/bin/python"
@@ -19,20 +18,241 @@ CLUSTER_DIR = (Path(__file__).resolve().parents[1] / "pipelines/ray/aws/config/d
 CLUSTER_YML = "alignment_cluster_sean.yml"
 
 class RegistrationAndAlignment:
-    def __init__(self, fixed_image_multiscale_root, moving_image_multiscale_root, ip_registration_config_file):
+    def __init__(
+        self,
+        fixed_image_multiscale_root,
+        moving_image_multiscale_root,
+        *,
+        file_type,
+        dsxy,
+        dsz,
+        sigma,
+        raw_threshold_fixed,
+        filtered_threshold_fixed,
+        raw_threshold_moving,
+        filtered_threshold_moving,
+        background,
+        sigma_ratio,
+        min_distance,
+        min_intensity,
+        max_intensity,
+        median_filter,
+        combine_distance,
+        chunks_per_bound,
+        max_spots,
+        overlap_only,
+        input_type,
+        num_iterations,
+        match_type_affine,
+        num_neighbors_affine,
+        redundancy_affine,
+        significance_affine,
+        search_radius_affine,
+        num_required_neighbors_affine,
+        ransac_sample_size_affine,
+        model_min_inliers_affine,
+        inlier_threshold_affine,
+        min_inlier_ratio_affine,
+        regularization_weight_matching_affine,
+        match_type_split_affine,
+        num_neighbors_split_affine,
+        redundancy_split_affine,
+        significance_split_affine,
+        search_radius_split_affine,
+        num_required_neighbors_split_affine,
+        ransac_sample_size_split_affine,
+        model_min_inliers_split_affine,
+        inlier_threshold_split_affine,
+        min_inlier_ratio_split_affine,
+        regularization_weight_matching_split_affine,
+        damp,
+        max_iterations,
+        max_allowed_error,
+        max_plateauwidth,
+        min_matches,
+        run_type_solver_affine,
+        relative_threshold_affine,
+        absolute_threshold_affine,
+        max_cleanup_rounds_affine,
+        regularization_weight_solver_affine,
+        n5_path_split,
+        point_density,
+        min_points,
+        max_points,
+        error,
+        exclude_radius,
+        target_image_size,
+        target_overlap,
+        downsample_xyz,
+        r2r_registration_base,
+        r2r_alignment_base,
+        pre_xml_path_affine,
+        post_xml_path_affine,
+        pre_xml_path_split_affine,
+        post_xml_path_split_affine,
+        split_xml_path_split_affine,
+        sigma_fixed=None,
+        sigma_moving=None,
+        num_iterations_rigid=None,
+        num_iterations_affine=None,
+        num_iterations_split_affine=None,
+        match_type_rigid=None,
+        num_neighbors_rigid=None,
+        redundancy_rigid=None,
+        significance_rigid=None,
+        search_radius_rigid=None,
+        num_required_neighbors_rigid=None,
+        ransac_sample_size_rigid=None,
+        model_min_inliers_rigid=None,
+        inlier_threshold_rigid=None,
+        min_inlier_ratio_rigid=None,
+        regularization_weight_matching_rigid=None,
+        run_type_solver_rigid=None,
+        relative_threshold_rigid=None,
+        absolute_threshold_rigid=None,
+        max_cleanup_rounds_rigid=None,
+        regularization_weight_solver_rigid=None,
+        run_type_solver_split_affine=None,
+        relative_threshold_split_affine=None,
+        absolute_threshold_split_affine=None,
+        max_cleanup_rounds_split_affine=None,
+        regularization_weight_solver_split_affine=None,
+        pre_xml_path_rigid=None,
+        post_xml_path_rigid=None,
+        solver_history_path_rigid=None,
+        solver_history_path_affine=None,
+        solver_history_path_split_affine=None,
+        matching_qc_metric_downsample_xyz=(4.0, 4.0, 1.0),
+        matching_qc_image_level=4,
+        matching_qc_downsample_xyz=(16.0, 16.0, 16.0),
+        matching_qc_tile_size=256,
+        matching_qc_slab_depth=32,
+        matching_qc_max_pending_tasks=32,
+        remote_python=REMOTE_PYTHON,
+        cluster_dir=CLUSTER_DIR,
+        cluster_yml=CLUSTER_YML,
+    ):
         self.fixed_image_multiscale_root = fixed_image_multiscale_root
         self.moving_image_multiscale_root = moving_image_multiscale_root
         self.cluster_started = False
+        self.remote_python = remote_python
+        self.cluster_dir = cluster_dir
+        self.cluster_yml = cluster_yml
+        self.matching_qc_metric_downsample_xyz = matching_qc_metric_downsample_xyz
+        self.matching_qc_image_level = matching_qc_image_level
+        self.matching_qc_downsample_xyz = matching_qc_downsample_xyz
+        self.matching_qc_tile_size = matching_qc_tile_size
+        self.matching_qc_slab_depth = matching_qc_slab_depth
+        self.matching_qc_max_pending_tasks = matching_qc_max_pending_tasks
 
-        with fsspec.open(ip_registration_config_file, "rt") as file:
-            self.config = yaml.safe_load(file)
+        self.config = {
+            "file_type": file_type,
+            "dsxy": dsxy,
+            "dsz": dsz,
+            "sigma": sigma,
+            "raw_threshold_fixed": raw_threshold_fixed,
+            "filtered_threshold_fixed": filtered_threshold_fixed,
+            "raw_threshold_moving": raw_threshold_moving,
+            "filtered_threshold_moving": filtered_threshold_moving,
+            "background": background,
+            "sigma_ratio": sigma_ratio,
+            "min_distance": min_distance,
+            "min_intensity": min_intensity,
+            "max_intensity": max_intensity,
+            "median_filter": median_filter,
+            "combine_distance": combine_distance,
+            "chunks_per_bound": chunks_per_bound,
+            "max_spots": max_spots,
+            "overlap_only": overlap_only,
+            "input_type": input_type,
+            "num_iterations": num_iterations,
+            "match_type_affine": match_type_affine,
+            "num_neighbors_affine": num_neighbors_affine,
+            "redundancy_affine": redundancy_affine,
+            "significance_affine": significance_affine,
+            "search_radius_affine": search_radius_affine,
+            "num_required_neighbors_affine": num_required_neighbors_affine,
+            "ransac_sample_size_affine": ransac_sample_size_affine,
+            "model_min_inliers_affine": model_min_inliers_affine,
+            "inlier_threshold_affine": inlier_threshold_affine,
+            "min_inlier_ratio_affine": min_inlier_ratio_affine,
+            "regularization_weight_matching_affine": regularization_weight_matching_affine,
+            "match_type_split_affine": match_type_split_affine,
+            "num_neighbors_split_affine": num_neighbors_split_affine,
+            "redundancy_split_affine": redundancy_split_affine,
+            "significance_split_affine": significance_split_affine,
+            "search_radius_split_affine": search_radius_split_affine,
+            "num_required_neighbors_split_affine": num_required_neighbors_split_affine,
+            "ransac_sample_size_split_affine": ransac_sample_size_split_affine,
+            "model_min_inliers_split_affine": model_min_inliers_split_affine,
+            "inlier_threshold_split_affine": inlier_threshold_split_affine,
+            "min_inlier_ratio_split_affine": min_inlier_ratio_split_affine,
+            "regularization_weight_matching_split_affine": regularization_weight_matching_split_affine,
+            "damp": damp,
+            "max_iterations": max_iterations,
+            "max_allowed_error": max_allowed_error,
+            "max_plateauwidth": max_plateauwidth,
+            "min_matches": min_matches,
+            "run_type_solver_affine": run_type_solver_affine,
+            "relative_threshold_affine": relative_threshold_affine,
+            "absolute_threshold_affine": absolute_threshold_affine,
+            "max_cleanup_rounds_affine": max_cleanup_rounds_affine,
+            "regularization_weight_solver_affine": regularization_weight_solver_affine,
+            "n5_path_split": n5_path_split,
+            "point_density": point_density,
+            "min_points": min_points,
+            "max_points": max_points,
+            "error": error,
+            "exclude_radius": exclude_radius,
+            "target_image_size": target_image_size,
+            "target_overlap": target_overlap,
+            "downsample_xyz": downsample_xyz,
+            "r2r_registration_base": r2r_registration_base,
+            "r2r_alignment_base": r2r_alignment_base,
+            "pre_xml_path_affine": pre_xml_path_affine,
+            "post_xml_path_affine": post_xml_path_affine,
+            "pre_xml_path_split_affine": pre_xml_path_split_affine,
+            "post_xml_path_split_affine": post_xml_path_split_affine,
+            "split_xml_path_split_affine": split_xml_path_split_affine,
+            "sigma_fixed": sigma_fixed,
+            "sigma_moving": sigma_moving,
+            "num_iterations_rigid": num_iterations_rigid,
+            "num_iterations_affine": num_iterations_affine,
+            "num_iterations_split_affine": num_iterations_split_affine,
+            "match_type_rigid": match_type_rigid,
+            "num_neighbors_rigid": num_neighbors_rigid,
+            "redundancy_rigid": redundancy_rigid,
+            "significance_rigid": significance_rigid,
+            "search_radius_rigid": search_radius_rigid,
+            "num_required_neighbors_rigid": num_required_neighbors_rigid,
+            "ransac_sample_size_rigid": ransac_sample_size_rigid,
+            "model_min_inliers_rigid": model_min_inliers_rigid,
+            "inlier_threshold_rigid": inlier_threshold_rigid,
+            "min_inlier_ratio_rigid": min_inlier_ratio_rigid,
+            "regularization_weight_matching_rigid": regularization_weight_matching_rigid,
+            "run_type_solver_rigid": run_type_solver_rigid,
+            "relative_threshold_rigid": relative_threshold_rigid,
+            "absolute_threshold_rigid": absolute_threshold_rigid,
+            "max_cleanup_rounds_rigid": max_cleanup_rounds_rigid,
+            "regularization_weight_solver_rigid": regularization_weight_solver_rigid,
+            "run_type_solver_split_affine": run_type_solver_split_affine,
+            "relative_threshold_split_affine": relative_threshold_split_affine,
+            "absolute_threshold_split_affine": absolute_threshold_split_affine,
+            "max_cleanup_rounds_split_affine": max_cleanup_rounds_split_affine,
+            "regularization_weight_solver_split_affine": regularization_weight_solver_split_affine,
+            "pre_xml_path_rigid": pre_xml_path_rigid,
+            "post_xml_path_rigid": post_xml_path_rigid,
+            "solver_history_path_rigid": solver_history_path_rigid,
+            "solver_history_path_affine": solver_history_path_affine,
+            "solver_history_path_split_affine": solver_history_path_split_affine,
+        }
 
     def start_cluster(self):
         if self.cluster_started:
             return
 
         print("\n=== Start Ray cluster ===")
-        subprocess.run(["ray", "up", CLUSTER_YML, "-y"], check=True, cwd=CLUSTER_DIR)
+        subprocess.run(["ray", "up", self.cluster_yml, "-y"], check=True, cwd=self.cluster_dir)
         self.cluster_started = True
 
     def stop_cluster(self):
@@ -40,24 +260,24 @@ class RegistrationAndAlignment:
             return
 
         print("\n=== Tear down Ray cluster ===")
-        subprocess.run(["ray", "down", CLUSTER_YML, "-y"], cwd=CLUSTER_DIR)
+        subprocess.run(["ray", "down", self.cluster_yml, "-y"], cwd=self.cluster_dir)
         self.cluster_started = False
 
     def run_on_cluster(self, name, script):
         self.start_cluster()
         encoded = base64.b64encode(script.encode()).decode()
-        command = f"printf %s {shlex.quote(encoded)} | base64 -d | {shlex.quote(REMOTE_PYTHON)}"
+        command = f"printf %s {shlex.quote(encoded)} | base64 -d | {shlex.quote(self.remote_python)}"
         print(f"\n=== {name} ===")
         subprocess.run(
-            ["ray", "exec", CLUSTER_YML, command],
+            ["ray", "exec", self.cluster_yml, command],
             check=True,
-            cwd=CLUSTER_DIR,
+            cwd=self.cluster_dir,
         )   
 
     def get_param(self, parameter, stage=None):
         if stage is not None:
             stage_key = f"{parameter}_{stage}"
-            if stage_key in self.config:
+            if self.config.get(stage_key) is not None:
                 return self.config[stage_key]
 
         if parameter in self.config:
@@ -255,7 +475,7 @@ class RegistrationAndAlignment:
         if stage in {"rigid", "affine"}:
             qc_script = textwrap.dedent(f"""
                 import ray
-                from Rhapso.evaluation.matching_qc_r2r import MatchingQCR2R
+                from Rhapso.evaluation.r2r.matching_qc_r2r import MatchingQCR2R
 
                 ray.init(address="auto", ignore_reinit_error=True)
 
@@ -267,12 +487,12 @@ class RegistrationAndAlignment:
                     fixed_root={self.fixed_image_multiscale_root!r},
                     moving_root={self.moving_image_multiscale_root!r},
                     fixed_setup_id={fixed_id!r},
-                    metric_downsample_xyz=(4.0, 4.0, 1.0),
-                    image_level=4,
-                    downsample_xyz=(16.0, 16.0, 16.0),
-                    tile_size=256,
-                    slab_depth=32,
-                    max_pending_tasks=32,
+                    metric_downsample_xyz={self.matching_qc_metric_downsample_xyz!r},
+                    image_level={self.matching_qc_image_level!r},
+                    downsample_xyz={self.matching_qc_downsample_xyz!r},
+                    tile_size={self.matching_qc_tile_size!r},
+                    slab_depth={self.matching_qc_slab_depth!r},
+                    max_pending_tasks={self.matching_qc_max_pending_tasks!r},
                     output_path={os.path.join(os.path.dirname(input_xml_path), "metrics", "matching_r2r", stage)!r},
                 ).run()
             """).strip()
@@ -351,7 +571,7 @@ class RegistrationAndAlignment:
         if stage in {"rigid", "affine"}:
             qc_script = textwrap.dedent(f"""
                 import ray
-                from Rhapso.evaluation.matching_qc_r2r import MatchingQCR2R
+                from Rhapso.evaluation.r2r.matching_qc_r2r import MatchingQCR2R
 
                 ray.init(address="auto", ignore_reinit_error=True)
 
@@ -363,12 +583,12 @@ class RegistrationAndAlignment:
                     fixed_root={self.fixed_image_multiscale_root!r},
                     moving_root={self.moving_image_multiscale_root!r},
                     fixed_setup_id={fixed_setup_id!r},
-                    metric_downsample_xyz=(4.0, 4.0, 1.0),
-                    image_level=4,
-                    downsample_xyz=(16.0, 16.0, 16.0),
-                    tile_size=256,
-                    slab_depth=32,
-                    max_pending_tasks=32,
+                    metric_downsample_xyz={self.matching_qc_metric_downsample_xyz!r},
+                    image_level={self.matching_qc_image_level!r},
+                    downsample_xyz={self.matching_qc_downsample_xyz!r},
+                    tile_size={self.matching_qc_tile_size!r},
+                    slab_depth={self.matching_qc_slab_depth!r},
+                    max_pending_tasks={self.matching_qc_max_pending_tasks!r},
                     output_path={os.path.join(os.path.dirname(input_xml_path), "metrics", "matching_r2r", stage)!r},
                 ).run()
             """).strip()
@@ -395,7 +615,7 @@ class RegistrationAndAlignment:
 
         script = textwrap.dedent(f"""
             import ray
-            from Rhapso.evaluation.detection_qc_r2r import DetectionQCR2R
+            from Rhapso.evaluation.r2r.detection_qc_r2r import DetectionQCR2R
 
             ray.init(address="auto", ignore_reinit_error=True)
 
@@ -404,7 +624,7 @@ class RegistrationAndAlignment:
                 moving_root={self.moving_image_multiscale_root!r},
                 detected_xml={detected_xml!r},
                 alignment_base={point_store_path!r},
-                downsample_xyz={self.config.get("downsample_xyz", [8.0, 8.0, 8.0])!r},
+                downsample_xyz={self.config["downsample_xyz"]!r},
                 output_path={output_path!r},
                 fixed_id={fixed_id!r},
             ).run()
@@ -458,4 +678,3 @@ class RegistrationAndAlignment:
         self.match_interest_points(split_xml, combined_points, "split-affine", fixed_id)
 
         return split_xml, moving_ids
-        

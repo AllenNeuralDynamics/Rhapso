@@ -1,28 +1,40 @@
+# INPUTS AND OUTPUTS
+# ----------------------------
+
+fixed_root: 's3://aind-open-data/HCR_831990-s5-r2_2026-06-23_00-00-05_processed_2026-06-28_18-56-21/fusion/ch_488/fused.zarr'
+moving_root: 's3://aind-open-data/HCR_831990-s5-ls2_2026-06-09_00-00-00_processed_2026-06-11_07-29-32/fusion/ch_405/fused.zarr'
+output_dir: 's3://aind-scratch-data/sean.fite/r2r/HCR_831990/pair2-t'
+
+block_shape_zyx: [128, 256, 256]
+field_level: 1
+output_level: 0
+
+
 # METRICS
 # ----------------------------
 
 downsample_xyz: [4.0, 4.0, 1.0]
 
-r2r_registration_base: 's3://aind-scratch-data/sean.fite/r2r/HCR_831990/pair2/registration'
-r2r_alignment_base: 's3://aind-scratch-data/sean.fite/r2r/HCR_831990/pair2/registration/interestpoints'
+r2r_registration_base: 's3://aind-scratch-data/sean.fite/r2r/HCR_831990/pair2-t/registration'
+r2r_alignment_base: 's3://aind-scratch-data/sean.fite/r2r/HCR_831990/pair2-t/registration/interestpoints'
 
 # -- RIGID --
 
-pre_xml_path_rigid: 's3://aind-scratch-data/sean.fite/r2r/HCR_831990/pair2/registration/combined.detected.xml'
-post_xml_path_rigid: 's3://aind-scratch-data/sean.fite/r2r/HCR_831990/pair2/registration/rigid.registered.xml'
+pre_xml_path_rigid: 's3://aind-scratch-data/sean.fite/r2r/HCR_831990/pair2-t/registration/combined.detected.xml'
+post_xml_path_rigid: 's3://aind-scratch-data/sean.fite/r2r/HCR_831990/pair2-t/registration/rigid.registered.xml'
 solver_history_path_rigid: null
 
 # -- AFFINE --
 
-pre_xml_path_affine: 's3://aind-scratch-data/sean.fite/r2r/HCR_831990/pair2/registration/combined.detected.xml'
-post_xml_path_affine: 's3://aind-scratch-data/sean.fite/r2r/HCR_831990/pair2/registration/affine.registered.xml'
+pre_xml_path_affine: 's3://aind-scratch-data/sean.fite/r2r/HCR_831990/pair2-t/registration/combined.detected.xml'
+post_xml_path_affine: 's3://aind-scratch-data/sean.fite/r2r/HCR_831990/pair2-t/registration/affine.registered.xml'
 solver_history_path_affine: null
 
 # -- SPLIT AFFINE --
 
-pre_xml_path_split_affine: 's3://aind-scratch-data/sean.fite/r2r/HCR_831990/pair2/registration/affine.registered.xml'
-post_xml_path_split_affine: 's3://aind-scratch-data/sean.fite/r2r/HCR_831990/pair2/registration/split-affine.registered.xml'
-split_xml_path_split_affine: 's3://aind-scratch-data/sean.fite/r2r/HCR_831990/pair2/registration/moving.split.dataset.xml'
+pre_xml_path_split_affine: 's3://aind-scratch-data/sean.fite/r2r/HCR_831990/pair2-t/registration/affine.registered.xml'
+post_xml_path_split_affine: 's3://aind-scratch-data/sean.fite/r2r/HCR_831990/pair2-t/registration/split-affine.registered.xml'
+split_xml_path_split_affine: 's3://aind-scratch-data/sean.fite/r2r/HCR_831990/pair2-t/registration/moving.split.dataset.xml'
 solver_history_path_split_affine: null
 
 
@@ -60,10 +72,10 @@ num_iterations_rigid: 500
 
 # RIGID
 # -----------------------------------
-num_neighbors_rigid: 
-redundancy_rigid: 
-significance_rigid: 
-num_required_neighbors_rigid: 
+num_neighbors_rigid:
+redundancy_rigid:
+significance_rigid:
+num_required_neighbors_rigid:
 
 match_type_rigid: rigid
 search_radius_rigid: 5000
@@ -73,12 +85,12 @@ regularization_weight_matching_rigid: 1.0
 model_min_inliers_rigid: 4
 min_inlier_ratio_rigid: .001
 
-# AFFINE 
+# AFFINE
 # -----------------------------------
-num_neighbors_affine: 
-redundancy_affine: 
-significance_affine: 
-num_required_neighbors_affine: 
+num_neighbors_affine:
+redundancy_affine:
+significance_affine:
+num_required_neighbors_affine:
 
 match_type_affine: affine
 search_radius_affine: 5000
@@ -90,10 +102,10 @@ min_inlier_ratio_affine: .001
 
 # SPLIT-AFFINE
 # -----------------------------------
-num_neighbors_split_affine: 
-redundancy_split_affine: 
-significance_split_affine: 
-num_required_neighbors_split_affine:  
+num_neighbors_split_affine:
+redundancy_split_affine:
+significance_split_affine:
+num_required_neighbors_split_affine:
 
 match_type_split_affine: split-affine
 search_radius_split_affine: 2173.49
@@ -104,7 +116,7 @@ model_min_inliers_split_affine: 15
 min_inlier_ratio_split_affine: 0.0
 
 
-# SOLVER 
+# SOLVER
 # -----------------------------------
 
 damp: 1.0
