@@ -6,7 +6,7 @@ long_description = (this_directory / "README.md").read_text(encoding="utf-8")
 
 setup(
     name='Rhapso',
-    version='0.4.3',
+    version='0.4.5',
     author='ND',
     author_email='sean.fite@alleninstitute.org',
     description='A python package for aligning and stitching light sheet fluorescence microscopy images',
@@ -31,9 +31,8 @@ setup(
         'dask[array]==2024.12.1',
         'dask-image==2024.5.3',
         'zarr[remote]>=3.0.8,<3.2',
-        'bioio==1.3.0',
-        'bioio-tifffile==1.0.0',
-        'tifffile==2025.1.10',
+        'bioio>=3.5,<4',
+        'bioio-tifffile>=1.3,<2',
         'ome-zarr',
         's3fs==2024.12.0',
         'boto3==1.35.92',
