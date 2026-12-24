@@ -1,25 +1,28 @@
 import os
 
 from Rhapso.r2r.xml_prep import XMLPrep
-from Rhapso.r2r.registration_and_alignment import RegistrationAndAlignment
 from Rhapso.r2r.create_displacement_field import CreateDisplacementField
 from Rhapso.r2r.prewarp_moving_inputs import PrewarpMovingInputs
 from Rhapso.evaluation.r2r.post_prewarp_qc import PostPrewarpQC
 
 class R2R:
-    def __init__(self, fixed_root, moving_root, output_dir, alignment_config, 
-                 block_shape_zyx, field_level, output_level):
+    def __init__(self, fixed_root, moving_root, output_dir, registration,
+                 block_shape_zyx, field_level, output_level, *,
+                 fixed_setup_id=1_000_000,
+                 post_prewarp_qc_downsample_xyz=(8, 8, 8)):
         self.fixed_root = fixed_root
         self.moving_root = moving_root
         self.output_dir = output_dir
-        self.alignment_config = alignment_config
+        self.registration = registration
+        self.fixed_setup_id = fixed_setup_id
+        self.post_prewarp_qc_downsample_xyz = tuple(post_prewarp_qc_downsample_xyz)
         self.block_shape_zyx = block_shape_zyx
         self.field_level = field_level
         self.output_level = output_level
 
     def r2r(self):
         xml_prep = XMLPrep(self.fixed_root, self.moving_root)
-        registration = RegistrationAndAlignment(self.fixed_root, self.moving_root, self.alignment_config)
+        registration = self.registration
 
         registration_dir = os.path.join(self.output_dir, "registration")
         final_dir = os.path.join(self.output_dir, "final")
@@ -36,7 +39,7 @@ class R2R:
             if not moving_ids:
                 raise RuntimeError("No moving setup found")
 
-            fixed_id = 1_000_000
+            fixed_id = self.fixed_setup_id
             xml_prep.renumber_fixed_setup(fixed_xml, fixed_id)
 
             fixed_points = os.path.join(registration_dir, "fixed_interestpoints")
@@ -50,13 +53,6 @@ class R2R:
             moving_detected_xml = registration.detect_interest_points(
                 moving_xml, self.moving_root, os.path.join(registration_dir, "moving.detected.xml"), moving_points, "moving"
             )
-
-            fixed_points = os.path.join(registration_dir, "fixed_interestpoints")
-            moving_points = os.path.join(registration_dir, "moving_interestpoints")
-            combined_points = os.path.join(registration_dir, "interestpoints")
-
-            fixed_detected_xml = os.path.join(registration_dir, "fixed.detected.xml")
-            moving_detected_xml = os.path.join(registration_dir, "moving.detected.xml")
 
             xml_prep.normalize_calibration(fixed_detected_xml, moving_detected_xml)
 
@@ -81,7 +77,7 @@ class R2R:
                 warped_moving_root=final_moving_root,
                 landmark_path=landmark_path,
                 output_dir=final_dir,
-                downsample_xyz=(8, 8, 8),
+                downsample_xyz=self.post_prewarp_qc_downsample_xyz,
             ).run()
 
             return final_moving_root, [field_path]
