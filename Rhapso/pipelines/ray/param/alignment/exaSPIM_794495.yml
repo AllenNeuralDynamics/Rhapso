@@ -159,3 +159,40 @@ pre_xml_path_split_affine: *affine_solver_xml_output
 post_xml_path_split_affine: *affine_split_solver_xml_output
 split_xml_path_split_affine: *affine_split_xml_output
 solver_history_path_split_affine: 's3://aind-scratch-data/sean.fite/exaSPIM_794495-2/split-affine-solver_metrics.txt'
+
+# PHASE CORRELATION MATCHING
+# ----------------------------
+# Alternative to interest point detection + matching, for data whose signal is speckle
+# or diffuse texture rather than localisable features. Measures a displacement per
+# overlap by FFT and writes it as ordinary correspondences, so the solver stages are
+# unchanged. Leave use_phase_correlation false to run the normal DoG + RANSAC path.
+use_phase_correlation: false
+
+phase_correlation_label: 'phasecorr'   # must NOT start with splitPoints or be weakLink,
+                                       # or ModelAndTileSetup downweights it 33x
+pc_method: 'phase'                     # phase | ncc
+pc_window: true                        # Hann window; ignored by ncc
+pc_channel_mode: 'single'              # single | mean | magnitude
+pc_channel: 0                          # used when pc_channel_mode is single
+pc_cutout_mode: 'grid'                 # single | grid
+pc_cutout_size: [128, 128, 64]         # xyz voxels, grid mode
+pc_grid_counts: [3, 3, 2]              # cutouts per axis; >1 in z keeps the affine fit
+                                       # from going rank deficient on a thin overlap
+pc_max_cutout: [512, 512, 256]         # cap in single mode
+pc_edge_margin: [0, 0, 0]              # xyz voxels trimmed from each tile edge, or
+                                       # [[0,0,0],[25,0,0]] for low/high side separately
+pc_peak_mode: 'centroid'               # absolute | centroid | quadratic
+pc_centroid_radius: 2
+pc_min_peak: 0.15                      # reject weak correlation. Both methods report
+                                       # this as an NCC over the real overlap
+pc_min_peak_ratio: 1.25                # reject ambiguous / multi-peak. Ignored by
+                                       # pc_method 'phase', which reports no ratio
+pc_candidate_count: 5                  # 'phase' only: distinct phase peaks scored by
+                                       # NCC before one is picked
+pc_exclusion_radius: 3                 # radius masked around a peak before the next
+pc_max_shift: [64, 64, 32]             # xyz voxels, sanity bound
+pc_dsxy: 1
+pc_dsz: 1
+pc_min_matches_per_pair: 1
+pc_qc_csv_path: null                   # per-cutout diagnostics, readable by
+                                       # evaluation/ph_corr_qc.py

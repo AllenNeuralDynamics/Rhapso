@@ -1,5 +1,5 @@
 import numpy as np
-import random
+from copy import deepcopy
 
 """
 Pre Align Tiles roughly align p1 with p2 to speed up global optimization rounds
@@ -306,6 +306,89 @@ class PreAlignTiles:
 
         return rigid_model
 
+    def translation_fit_model(self, translation_model, matches):
+        """
+        Compute a weighted best-fit pure translation.
+
+        Same weighted centroids rigid_fit_model computes on its way to a rotation
+        estimate; here the rotation step is simply skipped (t = qc - pc is what
+        rigid_fit_model's t = qc - R @ pc already reduces to when R = I).
+        """
+        if len(matches) == 0:
+            return translation_model
+
+        P = np.asarray(
+            [match["p1"]["l"] for match in matches],
+            dtype=np.float64,
+        )
+
+        Q = np.asarray(
+            [match["p2"]["w"] for match in matches],
+            dtype=np.float64,
+        )
+
+        weights = np.asarray(
+            [
+                match.get(
+                    "base_weight",
+                    match.get(
+                        "weight",
+                        match.get("p1", {}).get("weight", 1.0),
+                    ),
+                )
+                for match in matches
+            ],
+            dtype=np.float64,
+        )
+
+        if len(P) != len(Q) or len(P) != len(weights):
+            raise ValueError(
+                "Translation fit received mismatched point and weight counts"
+            )
+
+        if (
+            not np.all(np.isfinite(weights))
+            or np.any(weights < 0.0)
+        ):
+            raise ValueError(
+                "Translation fit weights must be finite and non-negative"
+            )
+
+        weight_sum = float(np.sum(weights))
+
+        if weight_sum <= 0.0:
+            raise ValueError(
+                "Translation fit requires positive total weight"
+            )
+
+        pc = np.sum(
+            P * weights[:, None],
+            axis=0,
+        ) / weight_sum
+
+        qc = np.sum(
+            Q * weights[:, None],
+            axis=0,
+        ) / weight_sum
+
+        t = qc - pc
+
+        translation_model["m00"] = 1.0
+        translation_model["m01"] = 0.0
+        translation_model["m02"] = 0.0
+        translation_model["m10"] = 0.0
+        translation_model["m11"] = 1.0
+        translation_model["m12"] = 0.0
+        translation_model["m20"] = 0.0
+        translation_model["m21"] = 0.0
+        translation_model["m22"] = 1.0
+
+        translation_model["m03"] = float(t[0])
+        translation_model["m13"] = float(t[1])
+        translation_model["m23"] = float(t[2])
+
+        return translation_model
+
     def affine_fit_model(self, affine_model, matches):
         """
         Compute a weighted full 3D affine transform.
@@ -449,6 +532,10 @@ class PreAlignTiles:
         """
         Fit the same model family used by global optimization.
         """
+        if self.run_type == "translation":
+            tile["model"]["b"] = self.translation_fit_model(tile["model"]["b"], pm)
+            return tile
+
         rigid = self.rigid_fit_model(
             tile["model"]["b"],
             pm,
@@ -498,96 +585,118 @@ class PreAlignTiles:
 
         return point
     
-    def apply_transform_to_tile(self, tile):  
+    def apply_transform_to_tile(self, tile):
         if self.run_type == "affine" or self.run_type == "split-affine":
-            model = tile['model']['regularized'] 
-        elif self.run_type == "rigid":
-            model = tile['model']['b'] 
-        
+            model = tile['model']['regularized']
+        elif self.run_type == "rigid" or self.run_type == "translation":
+            model = tile['model']['b']
+        else:
+            raise ValueError(f"Unknown run_type: {self.run_type}")
+
         for match in tile['matches']:
             match['p1']['w'][:] = match['p1']['l']
             self.apply_model_in_place(match['p1']['w'], model) 
 
     def pre_align(self, tiles):
         """
-        Greedily seed an initial alignment.
+        Greedily pre-align tiles using accumulated matches from already
+        aligned neighbors.
         """
-        random.shuffle(tiles["tiles"])
+        tile_list = tiles["tiles"]
 
-        unaligned_tiles = []
-        aligned_tiles = []
+        if not tile_list:
+            return []
 
-        if not tiles["tiles"]:
-            return unaligned_tiles
-
-        for tile in tiles["tiles"]:
+        for tile in tile_list:
             tile["fixed"] = False
 
         if self.fixed_tile is None:
-            # Use the first tile in the current list.
-            seed = tiles["tiles"][0]
+            seed = tile_list[0]
         else:
             seed = next(
                 (
-                    tile
-                    for tile in tiles["tiles"]
-                    if tile.get("view") == self.fixed_tile
+                    tile for tile in tile_list
+                    if tile["view"] == self.fixed_tile
                 ),
                 None,
             )
 
             if seed is None:
                 raise ValueError(
-                    f"Fixed tile '{self.fixed_tile}' not found in tiles."
+                    f"Fixed tile '{self.fixed_tile}' not found."
                 )
 
         seed["fixed"] = True
         tiles["fixed_tiles"] = [seed]
 
-        for tile in tiles["tiles"]:
-            if tile.get("fixed", False):
-                aligned_tiles.append(tile)
-            else:
-                unaligned_tiles.append(tile)
+        tiles_by_view = {tile["view"]: tile for tile in tile_list}
+        if len(tiles_by_view) != len(tile_list):
+            raise ValueError("Pre-align received duplicate tile views")
+
+        adjacency = {
+            tile["view"]: {
+                conn["view"] for conn in tile["connected_tiles"]
+            }
+            for tile in tile_list
+        }
+
+        aligned_tiles = [seed]
+        unaligned_tiles = {
+            tile["view"]: tile
+            for tile in tile_list
+            if not tile["fixed"]
+        }
+
+        pending_matches = {}
+
+        self.apply_transform_to_tile(seed)
 
         ref_index = 0
 
         while ref_index < len(aligned_tiles):
-            if len(unaligned_tiles) == 0:
-                break
-
             reference_tile = aligned_tiles[ref_index]
-            self.apply_transform_to_tile(reference_tile)
-
-            tiles_added = 0
-            target_index = 0
-
-            while target_index < len(unaligned_tiles):
-                target_tile = unaligned_tiles[target_index]
-
-                if any(
-                    conn["view"] == target_tile["view"]
-                    for conn in reference_tile["connected_tiles"]
-                ):
-                    pm = self.get_connected_point_matches(
-                        target_tile,
-                        reference_tile,
-                    )
-
-                    if len(pm) >= self.min_matches:
-                        target_tile = self.fit(target_tile, pm)
-                        unaligned_tiles.pop(target_index)
-                        aligned_tiles.append(target_tile)
-                        tiles_added += 1
-                        continue
-
-                target_index += 1
-
-            # Always move to the next reference tile
             ref_index += 1
+            reference_view = reference_tile["view"]
 
-        return unaligned_tiles
-    
+            for target_view in sorted(adjacency[reference_view], key=str):
+                if target_view not in tiles_by_view:
+                    continue
+
+                target_tile = unaligned_tiles.get(target_view)
+
+                if target_tile is None:
+                    continue
+
+                pm = self.get_connected_point_matches(
+                    target_tile,
+                    reference_tile,
+                )
+
+                accumulated = pending_matches.setdefault(target_view, {})
+                for match in pm:
+                    accumulated[id(match)] = match
+
+                if len(accumulated) < self.min_matches:
+                    continue
+
+                # Leave the original model unchanged if fitting fails.
+                trial = target_tile.copy()
+                trial["model"] = deepcopy(target_tile["model"])
+
+                try:
+                    self.fit(trial, list(accumulated.values()))
+                except (ValueError, np.linalg.LinAlgError):
+                    continue
+
+                target_tile["model"].update(trial["model"])
+                self.apply_transform_to_tile(target_tile)
+
+                aligned_tiles.append(target_tile)
+                del unaligned_tiles[target_view]
+                del pending_matches[target_view]
+
+        return list(unaligned_tiles.values())
+
     def run(self, tiles):
         """
         Executes the entry point of the script.
