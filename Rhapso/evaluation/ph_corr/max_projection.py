@@ -1,9 +1,11 @@
 from __future__ import annotations
+
 import io
 import re
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from urllib.parse import urlparse
+
 import boto3
 import dask.array as da
 import matplotlib.pyplot as plt
@@ -272,6 +274,7 @@ class NominalMaxProjectionMosaic:
         return rows
 
     def open_ome_zarr_level(self, zarr_path: str):
+        """Open the selected pyramid level using the supplied Zarr path."""
         level_path = f"{zarr_path.rstrip('/')}/{self.zarr_scale_level}"
         return da.from_zarr(level_path, mode="r")
 
@@ -464,7 +467,15 @@ class NominalMaxProjectionMosaic:
         mosaic_uri = self.save_depth_mosaic_figure(mosaic_rgb, output_name, z_count=z_count)
         return mosaic_rgb, centers, tile_bounds, mosaic_uri
 
-    def draw_pairwise_links_on_mosaic(self, mosaic_png: np.ndarray, centers, rows, output_name: str, tile_bounds=None, z_count: int | None = None):
+    def draw_pairwise_links_on_mosaic(
+        self, mosaic_png: np.ndarray, centers, rows, output_name: str,
+        tile_bounds=None, z_count: int | None = None, dropped_pairs=None,
+    ):
+        """Draw kept links as solid lines and solver-dropped links as dotted lines."""
+        dropped_pairs = {
+            (min(int(a), int(b)), max(int(a), int(b)))
+            for a, b in (dropped_pairs or ())
+        }
         if mosaic_png is None or not centers:
             return None
 
@@ -522,6 +533,7 @@ class NominalMaxProjectionMosaic:
                 [centers[a]["cy"], centers[b]["cy"]],
                 color=self.edge_color(corr),
                 linewidth=line_width,
+                linestyle=":" if (min(a, b), max(a, b)) in dropped_pairs else "-",
                 alpha=0.90,
                 solid_capstyle="round",
                 zorder=4,
@@ -588,7 +600,8 @@ class NominalMaxProjectionMosaic:
         plt.close(fig)
         return uri
 
-    def run(self):
+    def run(self, dropped_pairs=None):
+        """Build projection images and pass solver rejections to the link renderer."""
         root = self.load_xml_root(self.xml_path)
 
         setup_sizes = self.parse_view_setup_sizes(root)
@@ -688,6 +701,7 @@ class NominalMaxProjectionMosaic:
             output_name="max_projection_with_links.png",
             tile_bounds=tile_bounds,
             z_count=z_count_for_key,
+            dropped_pairs=dropped_pairs,
         )
 
         return max_projection_uri, max_projection_links_uri
