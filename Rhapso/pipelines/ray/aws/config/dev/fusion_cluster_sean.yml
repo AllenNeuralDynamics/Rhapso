@@ -73,8 +73,9 @@ worker_start_ray_commands:
 
 # SETUP
 # ---------------------
-# CREATE WHL FILE
-# python3 setup.py bdist_wheel 
+# BUILD WHEEL
+# uv lock
+# uv build --wheel 
 
 # RAY UP / DOWN / CLEAR CACHE COMMANDS
 # ray up fusion_cluster_sean.yml --no-config-cache

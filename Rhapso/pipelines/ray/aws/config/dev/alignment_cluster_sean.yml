@@ -73,10 +73,12 @@ worker_start_ray_commands:
 
 # SETUP
 # ---------------------
-# CREATE WHL FILE
-# python3 setup.py bdist_wheel 
+# BUILD WHEEL
+# uv lock
+# uv build --wheel
 
-# aws s3 cp /Users/sean.fite/Desktop/Rhapso/dist/Rhapso-0.4.9-py3-none-any.whl s3://aind-scratch-data/sean.fite/
+# UPLOAD WHEEL — use the exact filename printed by the build
+# aws s3 cp /Users/sean.fite/Desktop/Rhapso/dist/rhapso-0.4.9-py3-none-any.whl s3://aind-scratch-data/sean.fite/
 
 # RAY UP / DOWN / CLEAR CACHE COMMANDS
 # ray up alignment_cluster_sean.yml --no-config-cache
