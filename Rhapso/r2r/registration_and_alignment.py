@@ -95,9 +95,9 @@ class RegistrationAndAlignment:
         print(f"Min distance:       {min_distance}")
 
         script = textwrap.dedent(f"""
-            from Rhapso.pipelines.ray.interest_point_detection_r2r import InterestPointDetectionR2R
+            from Rhapso.pipelines.ray.interest_point_detection_r2r import R2RRegistration
 
-            detection = InterestPointDetectionR2R(
+            detection = R2RRegistration(
                 dsxy={self.get_param("dsxy")!r},
                 dsz={self.get_param("dsz")!r},
                 min_intensity={self.get_param("min_intensity")!r},
@@ -222,9 +222,9 @@ class RegistrationAndAlignment:
             import os
             os.environ["RAY_DEDUP_LOGS"] = "0"
                                  
-            from Rhapso.pipelines.ray.interest_point_matching_r2r import InterestPointMatchingR2R                              
+            from Rhapso.pipelines.ray.interest_point_matching_r2r import R2RMatching                              
 
-            matching = InterestPointMatchingR2R(
+            matching = R2RMatching(
                 xml_input_path={input_xml_path!r},
                 n5_output_path={point_store_path!r},
                 input_type={self.get_param("input_type", param_stage)!r},

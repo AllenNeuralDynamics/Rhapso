@@ -14,7 +14,7 @@ from botocore.config import Config
 
 # This class implements the interest point detection pipeline
 
-class InterestPointDetectionR2R:
+class R2RRegistration:
     def __init__(self, dsxy, dsz, min_intensity, max_intensity, sigma, raw_threshold, filtered_threshold, background, sigma_ratio, 
                  min_distance, file_type, xml_file_path, image_file_prefix, xml_output_file_path, n5_output_file_prefix, 
                  combine_distance, chunks_per_bound, max_spots, median_filter, overlap_only):

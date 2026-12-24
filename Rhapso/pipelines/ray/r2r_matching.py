@@ -5,7 +5,7 @@ from Rhapso.matching.ransac_matching import RansacMatching
 from Rhapso.matching.save_matches import SaveMatches
 import ray
 
-class InterestPointMatchingR2R:
+class R2RMatching:
     def __init__(self, xml_input_path, n5_output_path, input_type, match_type, num_neighbors, redundancy, significance, 
                  search_radius, num_required_neighbors, model_min_inliers, ransac_sample_size, inlier_threshold, min_inlier_ratio, 
                  num_iterations, regularization_weight, image_file_prefix, fixed_id):
