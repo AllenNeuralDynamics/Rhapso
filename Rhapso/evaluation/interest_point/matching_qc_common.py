@@ -9,9 +9,8 @@ from collections import Counter
 from urllib.parse import urlparse
 import numpy as np
 from scipy.ndimage import affine_transform
-from Rhapso.evaluation.detection_qc import DetectionQC, Tile, _join_uri, _open_image_level
+from .detection_qc import DetectionQC, Tile, _join_uri, _open_image_level
 from dataclasses import dataclass
-
 
 @dataclass
 class MatchingData:
@@ -25,7 +24,6 @@ class MatchingData:
     skipped: dict
     # Optional per-point world coordinates for a piecewise split placement.
     global_points: object = None
-
 
 @dataclass
 class MatchingStatistics:
@@ -41,7 +39,6 @@ class MatchingStatistics:
     pair_indices: dict
     tile_rows: list
     pair_rows: list
-
 
 @dataclass
 class MatchingImages:
@@ -109,7 +106,6 @@ def _warp_projection_patch(root, level, stride, anon, source_shape, inverse_zyx,
 
     return bounds, mip
 
-
 class MatchingQCCommon(DetectionQC):
     """Shared correspondence loading, XML geometry, and image resampling."""
 
@@ -137,8 +133,65 @@ class MatchingQCCommon(DetectionQC):
 
         return table[["x", "y", "z"]].to_numpy(dtype=np.float64)
 
+    def _load_solver_rejections(self):
+        history = self._read_json(self.solver_metrics_path)
+        solve_stats = history["solve_metrics_per_tile"]
+
+        rejected_matches = set()
+        rejected_links = set()
+
+        for cleanup in solve_stats["cleanup_history"]:
+            matches = cleanup.get("rejected_matches", [])
+            edges = cleanup.get("rejected_edges", [])
+
+            if cleanup["rejected"] > 0 and not matches and not edges:
+                raise ValueError(
+                    "Solver rejected matches but did not save their IDs."
+                )
+
+            for record in matches:
+                view_a, label_a, id_a, view_b, label_b, id_b = (
+                    record["match_key"]
+                )
+
+                tp_a, setup_a = (
+                    int(part.split(": ")[1])
+                    for part in view_a.split(", ")
+                )
+                tp_b, setup_b = (
+                    int(part.split(": ")[1])
+                    for part in view_b.split(", ")
+                )
+
+                if tp_a != self.timepoint or tp_b != self.timepoint:
+                    continue
+
+                if label_a != self.point_label or label_b != self.point_label:
+                    continue
+
+                if setup_a < setup_b:
+                    key = (setup_a, int(id_a), setup_b, int(id_b))
+                else:
+                    key = (setup_b, int(id_b), setup_a, int(id_a))
+
+                rejected_matches.add(key)
+
+            for edge in edges:
+                if (
+                    int(edge["tp_a"]) != self.timepoint
+                    or int(edge["tp_b"]) != self.timepoint
+                ):
+                    continue
+
+                a, b = map(int, edge["edge_key"])
+                rejected_links.add(tuple(sorted((a, b))))
+
+        return rejected_matches, rejected_links
+
     def _matches(self, points):
         import pandas as pd
+
+        rejected_matches, rejected_links = self._load_solver_rejections()
 
         metadata = self._read_json(
             _join_uri(self.alignment_base, "matches/manifest.json")
@@ -168,6 +221,8 @@ class MatchingQCCommon(DetectionQC):
 
         keys, seen_tables, raw_pairs = set(), set(), Counter()
         skipped = Counter()
+        dropped_keys = set()
+
         if self.split:
             current_time = index["timepoint"].astype(int) == self.timepoint
             synthetic = index["label"].astype(str).str.startswith("splitPoints")
@@ -250,8 +305,24 @@ class MatchingQCCommon(DetectionQC):
                 else:
                     key = (target, target_id, source, source_id)
 
-                raw_pairs[(key[0], key[2])] += 1
+                pair = (key[0], key[2])
+
+                # Exclude solver-rejected matches and links.
+                if key in rejected_matches or pair in rejected_links:
+                    dropped_keys.add(key)
+                    continue
+
+                raw_pairs[pair] += 1
                 keys.add(key)
+
+        skipped["solver_rejected_matches"] = len(dropped_keys)
+
+        self.solver_rejected_by_pair = Counter(
+            (key[0], key[2]) for key in dropped_keys
+        )
+
+        print(f"Solver rejected matches: {len(dropped_keys):,}")
+        print(f"Retained unique matches: {len(keys):,}")
 
         return sorted(keys), raw_pairs, dict(skipped)
 
@@ -718,7 +789,7 @@ class MatchingQCCommon(DetectionQC):
                 if bound is not None:
                     pending.append(
                         self._remote_warp.remote(
-                            *args, bound, project_bounds, self.slab_depth, sampled_crop
+                        *args, bound, project_bounds, self.slab_depth, sampled_crop
                         )
                     )
 

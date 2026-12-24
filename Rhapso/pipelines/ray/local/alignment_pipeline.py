@@ -1,21 +1,22 @@
 import os
-os.environ["RAY_DEDUP_LOGS"] = "0"
+import yaml
+import ray
 
 from Rhapso.pipelines.ray.interest_point_detection import InterestPointDetection
 from Rhapso.pipelines.ray.interest_point_matching import InterestPointMatching
 from Rhapso.pipelines.ray.solver import Solver
 from Rhapso.pipelines.ray.split_dataset import SplitDataset
-from Rhapso.evaluation.matching_metrics import MatchingMetrics
-import yaml
-import ray
-from Rhapso.evaluation.detection_qc import DetectionQC
-from Rhapso.evaluation.qc.matching_qc import MatchingQC
+from Rhapso.evaluation.interest_point.matching_metrics import MatchingMetrics
+from Rhapso.evaluation.interest_point.detection_qc import DetectionQC
+from Rhapso.evaluation.interest_point.matching_qc import MatchingQC
+
+os.environ["RAY_DEDUP_LOGS"] = "0"
 
 # Initialize Ray
 ray.init()
 
 # Point to param file
-PARAM_FILE_PATH = "Rhapso/pipelines/ray/param/alignment/exaSPIM_860971.yml"
+PARAM_FILE_PATH = "Rhapso/pipelines/ray/param/interest_point/exaSPIM_860971.yml"
 
 # Load param file
 with open(PARAM_FILE_PATH, "r") as file:
@@ -174,6 +175,7 @@ split_dataset = SplitDataset(
     target_overlap=config['target_overlap'],
 )
 
+# Matching metrics
 metrics_rigid = MatchingMetrics(
     pre_xml_path=config["pre_xml_path_rigid"],
     post_xml_path=config["post_xml_path_rigid"],
@@ -202,6 +204,7 @@ metrics_split_affine = MatchingMetrics(
     solver_history_path=config["solver_history_path_split_affine"],
 )
 
+# Detection QC
 detection_qc = DetectionQC(
     xml_file_path=config["xml_output_file_path"],
     alignment_base=config["n5_output_file_prefix"],
@@ -209,6 +212,7 @@ detection_qc = DetectionQC(
     downsample_xyz=config["detection_qc_downsample_xyz"],
 )
 
+# Matching QC
 matching_qc_rigid = MatchingQC(
     pre_xml_path=config["xml_file_path_solver_rigid"],
     post_xml_path=config["xml_file_path_output_rigid"],
@@ -216,6 +220,7 @@ matching_qc_rigid = MatchingQC(
     image_file_prefix=config["image_file_prefix"],
     downsample_xyz=config["matching_qc_downsample_xyz"],
     match_type=config["match_type_rigid"],
+    solver_metrics_path=config["solver_history_path_rigid"],
 )
 
 matching_qc_affine = MatchingQC(
@@ -225,6 +230,7 @@ matching_qc_affine = MatchingQC(
     image_file_prefix=config["image_file_prefix"],
     downsample_xyz=config["matching_qc_downsample_xyz"],
     match_type=config["match_type_affine"],
+    solver_metrics_path=config["solver_history_path_affine"],
 )
 
 matching_qc_split_affine = MatchingQC(
@@ -234,6 +240,7 @@ matching_qc_split_affine = MatchingQC(
     image_file_prefix=config["image_file_prefix"],
     downsample_xyz=config["matching_qc_downsample_xyz"],
     match_type=config["match_type_split_affine"],
+    solver_metrics_path=config["solver_history_path_split_affine"],
     point_label="beads_split",
     split=True,
 )
@@ -251,10 +258,12 @@ print("-----STARTING AFFINE-----")
 interest_point_matching_affine.run()
 solver_affine.run()
 metrics_affine.run()
+matching_qc_affine.run()
 print("-----STARTING SPLIT AFFINE-----")
 split_dataset.run()
 interest_point_matching_split_affine.run()
 solver_split_affine.run()
 metrics_split_affine.run()
+matching_qc_split_affine.run()
 matching_qc_split_affine.run()
 print("-----ALIGNMENT PIPELINE DONE------")
