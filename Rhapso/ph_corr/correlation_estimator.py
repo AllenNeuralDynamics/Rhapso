@@ -1,7 +1,9 @@
 from scipy import fft as scipy_fft
 import numpy as np
 
-from Rhapso.detection.difference_of_gaussian import DifferenceOfGaussian
+from Rhapso.detection.difference_of_gaussian_normalized import (
+    DifferenceOfGaussianNormalized as DifferenceOfGaussian,
+)
 
 """
 Estimate translation shifts between 3D image volumes in ZYX order.
