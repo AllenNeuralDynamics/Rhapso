@@ -368,39 +368,6 @@ class GlobalOptimization:
         # Rebuild target coordinates and final diagnostics from the restored graph.
         self.update_errors()
 
-    def update_observer(self, new_value):
-        obs = self.observer
-        obs["values"].append(new_value)
-
-        n = len(obs["values"])
-
-        if n == 1:
-            obs["slope"].append(0.0)
-            obs["mean"] = new_value
-            obs["var"] = 0.0
-            obs["var_0"] = 0.0
-            obs["squares"] = new_value * new_value
-        else:
-            obs["slope"].append(new_value - obs["values"][-2])
-
-            delta = new_value - obs["mean"]
-            obs["mean"] += delta / n
-
-            obs["square_differences"] += delta * (new_value - obs["mean"])
-            obs["var"] = obs["square_differences"] / (n - 1)
-
-            obs["squares"] += new_value * new_value
-            obs["var_0"] = obs["squares"] / n
-
-        obs["std"] = math.sqrt(max(obs["var"], 0.0))
-        obs["std_0"] = math.sqrt(max(obs["var_0"], 0.0))
-
-        obs["min"] = min(obs["min"], new_value)
-        obs["max"] = max(obs["max"], new_value)
-
-        # This is only metrics. It is not part of the solve.
-        obs["median"] = float(np.median(obs["values"])) if n > 0 else 0.0
-
     def get_wide_slope(self, values, width):
         width = int(width)
         return (values[-1] - values[-1 - width]) / width
@@ -477,9 +444,7 @@ class GlobalOptimization:
         if self.run_type in ("affine", "split-affine"):
             return tile["model"]["regularized"]
 
-        if self.run_type in ("rigid", "translation"):
-            # translation reuses the "b" slot -- it is a rigid model with the rotation
-            # block pinned to identity, not a distinct model family with its own slot
+        if self.run_type in ("translation", "rigid"):
             return tile["model"]["b"]
 
         raise ValueError(f"Unknown run_type: {self.run_type}")
@@ -840,101 +805,577 @@ class GlobalOptimization:
 
         return rigid_model
 
-    def translation_fit_model(self, translation_model, tile):
-        """
-        Compute a weighted best-fit pure translation using active matches only.
-
-        The same weighted-centroid computation rigid_fit_model uses to seed its rotation
-        estimate, with the rotation step skipped entirely: R is fixed at the identity, so
-        t = qc - pc is already the optimum (rigid_fit_model's own t = qc - R @ pc reduces
-        to exactly this when R = I). No eigendecomposition, no quaternion -- translation
-        is not a restricted rigid fit computed the expensive way, it is what is left when
-        the rotation step is simply not there.
-        """
-        all_weights = np.asarray(
-            tile["_weights"],
-            dtype=np.float64,
+    def _fast_model_array(self, model, center):
+        """Map centered source coordinates to world coordinates (4 x 3)."""
+        matrix, translation = self.model_to_matrix_translation(model)
+        return np.vstack(
+            (
+                matrix.T,
+                center @ matrix.T + translation,
+            )
         )
 
-        active_mask = all_weights > 0.0
+    def _fast_store_model(self, model, transform, center):
+        """Convert a centered transform back into the existing model format."""
+        matrix = transform[:3].T
+        translation = transform[3] - center @ transform[:3]
 
-        P = tile["_p1_l"][active_mask]
-        Q = tile["_p2_w"][active_mask]
-        weights = all_weights[active_mask]
+        for row in range(3):
+            for col in range(3):
+                model[f"m{row}{col}"] = float(matrix[row, col])
 
-        if len(P) == 0:
-            return translation_model
+            model[f"m{row}3"] = float(translation[row])
 
-        if len(P) != len(Q) or len(P) != len(weights):
-            raise ValueError(
-                "Translation fit received mismatched point and weight counts"
+    def _prepare_fast_pass(self):
+        """Cache existing weighted correspondences without sampling or reweighting."""
+        if self.run_type not in ("translation", "rigid", "affine", "split-affine"):
+            raise ValueError(f"Unknown run_type: {self.run_type}")
+
+        count = len(self.tiles)
+
+        centers = np.zeros((count, 3))
+        basis = []
+
+        transforms = np.zeros((2 * count, 4, 3))
+        affine = np.zeros((count, 4, 3))
+        rigid = np.zeros((count, 4, 3))
+
+        weights_sum = np.zeros(count)
+        active_count = np.zeros(count, dtype=np.int64)
+        movable = np.zeros(count, dtype=bool)
+
+        point_owners = {}
+        svd_data = []
+
+        centered_sums = np.zeros((count, 3))
+        affine_centroid_terms = np.zeros((count, 3))
+
+        for index, tile in enumerate(self.tiles):
+            points = tile["_p1_l"]
+            weights = tile["_weights"]
+
+            if (
+                not np.all(np.isfinite(weights))
+                or np.any(weights < 0)
+            ):
+                raise ValueError(
+                    "Solver weights must be finite and non-negative"
+                )
+
+            active = weights > 0
+            active_count[index] = int(active.sum())
+            weights_sum[index] = float(weights.sum())
+
+            movable[index] = bool(
+                len(points) and not tile.get("fixed", False)
             )
 
-        if (
-            not np.all(np.isfinite(weights))
-            or np.any(weights < 0.0)
-        ):
-            raise ValueError(
-                "Translation fit weights must be finite and non-negative"
+            # Fixed tiles retain their actual incoming world coordinates.
+            reference = (
+                points
+                if movable[index]
+                else tile["_p1_w"]
             )
 
-        weight_sum = float(
-            np.sum(weights)
+            if weights_sum[index] > 0:
+                centers[index] = (
+                    reference * weights[:, None]
+                ).sum(0) / weights_sum[index]
+            elif len(points):
+                centers[index] = reference.mean(0)
+
+            h = np.column_stack(
+                (
+                    reference - centers[index],
+                    np.ones(len(points)),
+                )
+            )
+            basis.append(h)
+
+            if movable[index] and self.run_type == "translation":
+                # Translation remains well-defined for planar/collinear matches.
+                transforms[index, :3] = np.eye(3)
+                transforms[index, 3] = centers[index] + np.mean(
+                    tile["_p1_w"] - points, axis=0,
+                )
+            elif movable[index]:
+                # Damped positions can differ from the last fitted model.
+                transforms[index] = np.linalg.lstsq(
+                    h,
+                    tile["_p1_w"],
+                    rcond=None,
+                )[0]
+            else:
+                transforms[index, :3] = np.eye(3)
+                transforms[index, 3] = centers[index]
+
+            rigid[index] = self._fast_model_array(
+                tile["model"]["b"],
+                centers[index],
+            )
+
+            if self.run_type in ("affine", "split-affine"):
+                affine[index] = self._fast_model_array(
+                    tile["model"]["a"],
+                    centers[index],
+                )
+
+            # Match the shared coordinate objects used by the existing graph.
+            for row, match in enumerate(tile.get("matches", [])):
+                key = id(match["p1"]["w"])
+                previous = point_owners.get(key)
+
+                if previous is not None and previous[0] != index:
+                    raise RuntimeError(
+                        "A source world-coordinate object "
+                        "belongs to multiple tiles"
+                    )
+
+                point_owners[key] = (index, row)
+
+            if movable[index] and active_count[index]:
+                x = h[active, :3]
+                w = weights[active]
+
+                centered_sums[index] = (
+                    x * w[:, None]
+                ).sum(0)
+
+                if (
+                    self.run_type in ("affine", "split-affine")
+                    and active_count[index] >= 4
+                ):
+                    sqrt_w = np.sqrt(w)
+
+                    u, singular, vt = np.linalg.svd(
+                        x * sqrt_w[:, None],
+                        full_matrices=False,
+                    )
+
+                    tolerance = (
+                        np.finfo(np.float64).eps
+                        * max(len(x), 3)
+                        * singular[0]
+                    )
+
+                    if np.count_nonzero(singular > tolerance) < 3:
+                        raise ValueError(
+                            "Weighted affine fit is rank deficient"
+                        )
+
+                    projection = (vt.T / singular) @ u.T
+                    projection *= sqrt_w[None, :]
+
+                    affine_centroid_terms[index] = (
+                        projection.sum(1)
+                    )
+
+                    svd_data.append(projection)
+                else:
+                    svd_data.append(None)
+            else:
+                svd_data.append(None)
+
+        sources = []
+        targets = []
+        blocks = []
+        residual_blocks = []
+        total_weight = 0.0
+
+        for index, tile in enumerate(self.tiles):
+            active_rows = np.flatnonzero(
+                tile["_weights"] > 0
+            )
+
+            if not len(active_rows):
+                continue
+
+            matches = tile["matches"]
+
+            target_ids = np.empty(
+                len(active_rows),
+                dtype=np.int64,
+            )
+            target_h = np.empty((len(active_rows), 4))
+
+            # Targets with no source owner remain constant, as in the
+            # original graph.
+            static_id = count + index
+            static_origin = centers[index]
+
+            transforms[static_id, :3] = np.eye(3)
+            transforms[static_id, 3] = static_origin
+
+            for position, row in enumerate(active_rows):
+                match = matches[row]
+                owner = point_owners.get(
+                    id(match["p2"]["w"])
+                )
+
+                if owner is None:
+                    target_ids[position] = static_id
+                    target_h[position, :3] = (
+                        np.asarray(match["p2"]["w"])
+                        - static_origin
+                    )
+                    target_h[position, 3] = 1.0
+                else:
+                    other, other_row = owner
+                    target_ids[position] = other
+                    target_h[position] = basis[other][other_row]
+
+            h = basis[index][active_rows]
+            weights = tile["_weights"][active_rows]
+            projection = svd_data[index]
+
+            for other in np.unique(target_ids):
+                mask = target_ids == other
+
+                left = h[mask]
+                right = target_h[mask]
+                w = weights[mask]
+
+                block = np.zeros((7, 4))
+
+                # Weighted source-target products and target centroid.
+                block[:4] = left.T @ (
+                    w[:, None] * right
+                )
+
+                # Cached affine least-squares projection.
+                if projection is not None:
+                    block[4:] = (
+                        projection[:, mask] @ right
+                    )
+
+                # QR preserves the weighted squared residual while avoiding
+                # subtraction of large, nearly equal quadratic costs.
+                joined = (
+                    np.column_stack((left, -right))
+                    * np.sqrt(w[:, None])
+                )
+
+                reduced = np.linalg.qr(
+                    joined,
+                    mode="r",
+                )
+
+                r = np.zeros((8, 8))
+                r[:len(reduced)] = reduced
+
+                sources.append(index)
+                targets.append(other)
+                blocks.append(block)
+                residual_blocks.append(r)
+
+                total_weight += float(w.sum())
+
+        self._fast = {
+            "centers": centers,
+            "basis": basis,
+            "transforms": transforms,
+            "affine": affine,
+            "rigid": rigid,
+            "movable": movable,
+            "weights_sum": weights_sum,
+            "active_count": active_count,
+            "centered_sums": centered_sums,
+            "affine_centroid_terms": affine_centroid_terms,
+            "sources": np.asarray(
+                sources,
+                dtype=np.int64,
+            ),
+            "targets": np.asarray(
+                targets,
+                dtype=np.int64,
+            ),
+            "blocks": np.asarray(
+                blocks,
+                dtype=np.float64,
+            ).reshape(-1, 7, 4),
+            "residual_blocks": np.asarray(
+                residual_blocks,
+                dtype=np.float64,
+            ).reshape(-1, 8, 8),
+            "total_weight": total_weight,
+        }
+
+    def _fast_rigid_rotation(self, covariance):
+        """Existing quaternion rigid fit, batched across active tiles."""
+        sxx, sxy, sxz = covariance[:, 0, :].T
+        syx, syy, syz = covariance[:, 1, :].T
+        szx, szy, szz = covariance[:, 2, :].T
+
+        matrix = np.empty((len(covariance), 4, 4))
+
+        matrix[:, 0, 0] = sxx + syy + szz
+        matrix[:, 0, 1] = matrix[:, 1, 0] = syz - szy
+        matrix[:, 0, 2] = matrix[:, 2, 0] = szx - sxz
+        matrix[:, 0, 3] = matrix[:, 3, 0] = sxy - syx
+
+        matrix[:, 1, 1] = sxx - syy - szz
+        matrix[:, 1, 2] = matrix[:, 2, 1] = sxy + syx
+        matrix[:, 1, 3] = matrix[:, 3, 1] = szx + sxz
+
+        matrix[:, 2, 2] = -sxx + syy - szz
+        matrix[:, 2, 3] = matrix[:, 3, 2] = syz + szy
+
+        matrix[:, 3, 3] = -sxx - syy + szz
+
+        if not np.all(np.isfinite(matrix)):
+            raise ValueError(
+                "Matrix N contains NaNs or Infs"
+            )
+
+        _, vectors = np.linalg.eigh(matrix)
+
+        quaternion = vectors[:, :, -1]
+        quaternion /= np.linalg.norm(
+            quaternion,
+            axis=1,
+        )[:, None]
+
+        q0, qx, qy, qz = quaternion.T
+
+        rotation = np.empty((len(covariance), 3, 3))
+
+        rotation[:, 0, 0] = (
+            q0*q0 + qx*qx - qy*qy - qz*qz
+        )
+        rotation[:, 0, 1] = 2 * (qx*qy - q0*qz)
+        rotation[:, 0, 2] = 2 * (qx*qz + q0*qy)
+
+        rotation[:, 1, 0] = 2 * (qy*qx + q0*qz)
+        rotation[:, 1, 1] = (
+            q0*q0 - qx*qx + qy*qy - qz*qz
+        )
+        rotation[:, 1, 2] = 2 * (qy*qz - q0*qx)
+
+        rotation[:, 2, 0] = 2 * (qz*qx - q0*qy)
+        rotation[:, 2, 1] = 2 * (qz*qy + q0*qx)
+        rotation[:, 2, 2] = (
+            q0*q0 - qx*qx - qy*qy + qz*qz
         )
 
-        if weight_sum <= 0.0:
-            return translation_model
+        return rotation
 
-        pc = np.sum(
-            P * weights[:, None],
-            axis=0,
-        ) / weight_sum
+    def _fast_iteration(self):
+        """One synchronous iteration over cached connection matrices."""
+        cache = self._fast
+        count = len(self.tiles)
+        transforms = cache["transforms"]
 
-        qc = np.sum(
-            Q * weights[:, None],
-            axis=0,
-        ) / weight_sum
+        # All fits use the same previous-iteration state.
+        values = (
+            cache["blocks"]
+            @ transforms[cache["targets"]]
+        )
 
-        t = qc - pc
+        sums = np.zeros((count, 7, 3))
 
-        translation_model["m00"] = 1.0
-        translation_model["m01"] = 0.0
-        translation_model["m02"] = 0.0
-        translation_model["m10"] = 0.0
-        translation_model["m11"] = 1.0
-        translation_model["m12"] = 0.0
-        translation_model["m20"] = 0.0
-        translation_model["m21"] = 0.0
-        translation_model["m22"] = 1.0
+        np.add.at(
+            sums,
+            cache["sources"],
+            values,
+        )
 
-        translation_model["m03"] = float(t[0])
-        translation_model["m13"] = float(t[1])
-        translation_model["m23"] = float(t[2])
+        active = (
+            cache["movable"]
+            & (cache["active_count"] > 0)
+        )
+        ids = np.flatnonzero(active)
 
-        return translation_model
+        if len(ids):
+            centroid = (
+                sums[ids, 3]
+                / cache["weights_sum"][ids, None]
+            )
+
+            covariance = (
+                sums[ids, :3]
+                - cache["centered_sums"][ids, :, None]
+                * centroid[:, None, :]
+            )
+
+            if self.run_type == "translation":
+                # Centered local coordinates have weighted mean zero.
+                rotation = np.broadcast_to(np.eye(3), (len(ids), 3, 3))
+            else:
+                rotation = self._fast_rigid_rotation(covariance)
+
+            cache["rigid"][ids, :3] = rotation.transpose(
+                0, 2, 1
+            )
+            cache["rigid"][ids, 3] = centroid
+
+            if self.run_type in ("affine", "split-affine"):
+                affine_ids = np.flatnonzero(
+                    cache["movable"]
+                    & (cache["active_count"] >= 4)
+                )
+
+                affine_centroid = (
+                    sums[affine_ids, 3]
+                    / cache["weights_sum"][affine_ids, None]
+                )
+
+                cache["affine"][affine_ids, :3] = (
+                    sums[affine_ids, 4:]
+                    - cache["affine_centroid_terms"][
+                        affine_ids, :, None
+                    ] * affine_centroid[:, None, :]
+                )
+
+                cache["affine"][affine_ids, 3] = (
+                    affine_centroid
+                )
+
+        if self.run_type in ("translation", "rigid"):
+            fitted = cache["rigid"]
+        else:
+            fitted = (
+                (1.0 - self.regularization_weight)
+                * cache["affine"]
+                + self.regularization_weight
+                * cache["rigid"]
+            )
+
+        movable = np.flatnonzero(cache["movable"])
+
+        # Damping the effective transform is equivalent to damping its
+        # transformed point coordinates.
+        transforms[movable] += self.damp * (
+            fitted[movable] - transforms[movable]
+        )
+
+        pair_transforms = np.concatenate(
+            (
+                transforms[cache["sources"]],
+                transforms[cache["targets"]],
+            ),
+            axis=1,
+        )
+
+        residuals = (
+            cache["residual_blocks"]
+            @ pair_transforms
+        )
+
+        squared = float(
+            np.sum(residuals * residuals)
+        )
+
+        error = (
+            math.sqrt(
+                squared / cache["total_weight"]
+            )
+            if cache["total_weight"] > 0
+            else 0.0
+        )
+
+        # These means require individual residuals and are populated during
+        # periodic detailed diagnostics.
+        self.error_breakdown = {
+            "weighted_rms": error,
+            "mean_tile_error": np.nan,
+            "all_match_mean": np.nan,
+            "beads_mean": np.nan,
+            "synthetic_mean": np.nan,
+        }
+
+        return error
+
+    def _materialize_fast_state(self):
+        """Reconstruct arrays and model dictionaries for existing consumers."""
+        cache = self._fast
+
+        for index, tile in enumerate(self.tiles):
+            if not cache["movable"][index]:
+                continue
+
+            tile["_p1_w"][:] = (
+                cache["basis"][index]
+                @ cache["transforms"][index]
+            )
+
+            center = cache["centers"][index]
+
+            self._fast_store_model(
+                tile["model"]["b"],
+                cache["rigid"][index],
+                center,
+            )
+
+            if self.run_type in ("affine", "split-affine"):
+                self._fast_store_model(
+                    tile["model"]["a"],
+                    cache["affine"][index],
+                    center,
+                )
+
+                fitted = (
+                    (1.0 - self.regularization_weight)
+                    * cache["affine"][index]
+                    + self.regularization_weight
+                    * cache["rigid"][index]
+                )
+
+                self._fast_store_model(
+                    tile["model"]["regularized"],
+                    fitted,
+                    center,
+                )
+
+        self.sync_arrays_to_matches()
 
     def optimize_one_pass(self, iteration_offset):
-        """
-        Run one complete optimization pass using the current match weights.
-        """
+        """Existing fits, damping, weights and stopping rule; cached inner loop."""
+        import time
+
         self.reset_observer()
+        self._median_low = []
+        self._median_high = []
+
+        started = time.perf_counter()
+        self._prepare_fast_pass()
+        prepared = time.perf_counter()
+
+        diagnostic_interval = max(
+            1,
+            int(getattr(self, "diagnostic_interval", 50)),
+        )
+        progress_interval = max(
+            1,
+            int(getattr(self, "progress_interval", 100)),
+        )
+
+        print(
+            f"Cached solver prepared in "
+            f"{prepared - started:.2f}s; "
+            f"{len(self.tiles):,} tiles, "
+            f"{len(self._fast['sources']):,} "
+            f"directed connection blocks",
+            flush=True,
+        )
 
         i = 0
         proceed = i < self.max_iterations
         stop_reason = "maximum iterations reached"
 
         while proceed:
-            self.refresh_target_arrays_from_matches()
+            error = self._fast_iteration()
 
-            for tile in self.tiles:
-                if tile.get("fixed", False):
-                    continue
+            detailed = (
+                i == 0
+                or (i + 1) % diagnostic_interval == 0
+            )
 
-                self.fit(tile)
-                self.apply_damp(tile)
-                self.sync_tile_array_to_matches(tile)
+            if detailed:
+                self._materialize_fast_state()
 
-            error = self.update_errors()
+                # Full mean-distance diagnostics are periodic.
+                # Weighted RMS comes from cached QR factors every iteration.
+                self.update_errors()
 
             self.update_observer(error)
 
@@ -943,6 +1384,11 @@ class GlobalOptimization:
                 error,
             )
 
+            self.validation_stats[
+                "solver_metrics_per_tile"
+            ]["stats"][-1]["detailed_diagnostics"] = detailed
+
+            # Preserve your existing stopping rule.
             if i > self.max_plateauwidth:
                 proceed = error > self.max_allowed_error
                 d = self.max_plateauwidth
@@ -971,170 +1417,188 @@ class GlobalOptimization:
 
             i += 1
 
+            if i % progress_interval == 0:
+                elapsed = time.perf_counter() - prepared
+
+                print(
+                    f"Solver iteration "
+                    f"{iteration_offset + i:,}: "
+                    f"RMS={error:.6f}; "
+                    f"{elapsed / i:.4f}s/iteration average",
+                    flush=True,
+                )
+
             if i >= self.max_iterations:
                 proceed = False
                 stop_reason = "maximum iterations reached"
 
+        self._materialize_fast_state()
         self.update_errors()
+
+        elapsed = time.perf_counter() - prepared
+
+        self.validation_stats[
+            "solve_metrics_per_tile"
+        ].setdefault("pass_timings", []).append(
+            {
+                "iterations": i,
+                "preparation_seconds": prepared - started,
+                "solve_seconds": elapsed,
+                "seconds_per_iteration": (
+                    elapsed / i if i else 0.0
+                ),
+            }
+        )
+
+        # Cleanup may change link or match weights; rebuild caches next pass.
+        del self._fast
 
         return i, stop_reason
 
-    def reject_bad_real_matches(self):
-        """
-        Reject bad individual real correspondences after a completed solve.
-        Residual thresholds are computed independently for every edge. Synthetic
-        constraints are never rejected
-        """
-        self.sync_arrays_to_matches()
+    def update_observer(self, new_value):
+        """Existing convergence statistics with an exact running median."""
+        import heapq
 
+        obs = self.observer
+        obs["values"].append(new_value)
+
+        n = len(obs["values"])
+
+        if n == 1:
+            self._median_low = []
+            self._median_high = []
+
+            obs["slope"].append(0.0)
+            obs["mean"] = new_value
+            obs["var"] = 0.0
+            obs["var_0"] = 0.0
+            obs["squares"] = new_value * new_value
+        else:
+            obs["slope"].append(
+                new_value - obs["values"][-2]
+            )
+
+            delta = new_value - obs["mean"]
+            obs["mean"] += delta / n
+
+            obs["square_differences"] += (
+                delta * (new_value - obs["mean"])
+            )
+
+            obs["var"] = (
+                obs["square_differences"] / (n - 1)
+            )
+
+            obs["squares"] += new_value * new_value
+            obs["var_0"] = obs["squares"] / n
+
+        obs["std"] = math.sqrt(
+            max(obs["var"], 0.0)
+        )
+        obs["std_0"] = math.sqrt(
+            max(obs["var_0"], 0.0)
+        )
+
+        obs["min"] = min(obs["min"], new_value)
+        obs["max"] = max(obs["max"], new_value)
+
+        low = self._median_low
+        high = self._median_high
+
+        if not low or new_value <= -low[0]:
+            heapq.heappush(low, -new_value)
+        else:
+            heapq.heappush(high, new_value)
+
+        if len(low) > len(high) + 1:
+            heapq.heappush(
+                high,
+                -heapq.heappop(low),
+            )
+        elif len(high) > len(low):
+            heapq.heappush(
+                low,
+                -heapq.heappop(high),
+            )
+
+        obs["median"] = float(
+            (-low[0] + high[0]) / 2
+            if len(low) == len(high)
+            else -low[0]
+        )
+
+    def reject_bad_real_matches(self):
+        """Reject individual real matches per edge and retain their identities for QC."""
+        self.sync_arrays_to_matches()
         copies_by_match_key = {}
         unique_matches = {}
-
         for tile in self.tiles:
             for match in tile.get("matches", []):
                 if self.is_synthetic_match(match):
                     continue
-
                 match_key = match.get("match_key")
                 edge_key = match.get("edge_key")
-
                 if match_key is None or edge_key is None:
                     continue
-
-                copies_by_match_key.setdefault(
-                    match_key,
-                    [],
-                ).append(match)
-
+                copies_by_match_key.setdefault(match_key, []).append(match)
                 if match_key in unique_matches:
                     continue
-
-                current_weight = float(
-                    match.get(
-                        "weight",
-                        match.get("base_weight", 1.0),
-                    )
-                )
-
-                p1 = np.asarray(
-                    match["p1"]["w"],
-                    dtype=np.float64,
-                )
-
-                p2 = np.asarray(
-                    match["p2"]["w"],
-                    dtype=np.float64,
-                )
-
                 unique_matches[match_key] = {
                     "edge_key": edge_key,
-                    "weight": current_weight,
-                    "residual": float(
-                        np.linalg.norm(p1 - p2)
-                    ),
+                    "weight": float(match.get("weight", match.get("base_weight", 1.0))),
+                    "residual": float(np.linalg.norm(
+                        np.asarray(match["p1"]["w"], dtype=np.float64)
+                        - np.asarray(match["p2"]["w"], dtype=np.float64)
+                    )),
                 }
-
         matches_by_edge = {}
-
         for match_key, record in unique_matches.items():
-            if record["weight"] <= 0.0:
-                continue
-
-            matches_by_edge.setdefault(
-                record["edge_key"],
-                [],
-            ).append(
-                (
-                    match_key,
-                    record["residual"],
+            if record["weight"] > 0.0:
+                matches_by_edge.setdefault(record["edge_key"], []).append(
+                    (match_key, record["residual"])
                 )
-            )
-
         rejected_match_keys = set()
         candidate_count = 0
         changed_edges = 0
-
         for edge_key, edge_matches in matches_by_edge.items():
             active_count = len(edge_matches)
-
             if active_count <= self.min_matches:
                 continue
-
-            residuals = np.asarray(
-                [
-                    residual
-                    for _, residual in edge_matches
-                ],
-                dtype=np.float64,
-            )
-
-            median = float(
-                np.median(residuals)
-            )
-
-            mad = float(
-                np.median(
-                    np.abs(residuals - median)
-                )
-            )
-
-            cleanup_sigma = 1.4826 * mad
-
+            residuals = np.asarray([r for _, r in edge_matches], dtype=np.float64)
+            median = float(np.median(residuals))
+            mad = float(np.median(np.abs(residuals - median)))
             threshold = max(
                 float(self.absolute_threshold),
-                median
-                + float(self.relative_threshold)
-                * cleanup_sigma,
+                median + float(self.relative_threshold) * 1.4826 * mad,
             )
-
-            candidates = [
-                (match_key, residual)
-                for match_key, residual in edge_matches
-                if residual > threshold
-            ]
-
+            candidates = [(k, r) for k, r in edge_matches if r > threshold]
             if not candidates:
                 continue
-
-            candidates.sort(
-                key=lambda item: item[1],
-                reverse=True,
-            )
-
+            candidates.sort(key=lambda item: item[1], reverse=True)
             candidate_count += len(candidates)
-
-            maximum_drop_count = (
-                active_count - self.min_matches
-            )
-
-            drop_count = min(
-                len(candidates),
-                maximum_drop_count,
-            )
-
+            drop_count = min(len(candidates), active_count - self.min_matches)
             if drop_count <= 0:
                 continue
-
             changed_edges += 1
-
-            for match_key, _ in candidates[:drop_count]:
-                rejected_match_keys.add(match_key)
-
-        for match_key in rejected_match_keys:
-            for match in copies_by_match_key.get(
-                match_key,
-                [],
-            ):
+            rejected_match_keys.update(k for k, _ in candidates[:drop_count])
+        rejected_matches = []
+        for match_key in sorted(rejected_match_keys, key=repr):
+            record = unique_matches[match_key]
+            rejected_matches.append({
+                "match_key": match_key,
+                "edge_key": record["edge_key"],
+                "error": record["residual"],
+            })
+            for match in copies_by_match_key[match_key]:
                 match["cleanup_weight"] = 0.0
                 match["weight"] = 0.0
-
         self.refresh_weight_arrays_from_matches()
-
         return {
             "rejected": len(rejected_match_keys),
             "candidate_count": candidate_count,
             "changed_edges": changed_edges,
             "active_edges": len(matches_by_edge),
+            "rejected_matches": rejected_matches,
         }
 
     def affine_fit_model(self, affine_model, tile):
@@ -1231,7 +1695,7 @@ class GlobalOptimization:
         rigid = self.rigid_fit_model(tile["model"]["b"], tile)
         tile["model"]["b"] = rigid
 
-        if self.run_type == "rigid":
+        if self.run_type in ("translation", "rigid"):
             return
 
         elif self.run_type == "split-affine" or self.run_type == "affine":
@@ -1270,7 +1734,7 @@ class GlobalOptimization:
 
     def optimize_silently(self):
         """
-        Solve, reject bad real correspondences within each edge, and re-solve.
+        Solve with cached matrices, reject bad links or real matches, and re-solve.
         """
         if not self.tiles:
             return
@@ -1281,6 +1745,8 @@ class GlobalOptimization:
         total_iterations = 0
         stop_reason = "maximum iterations reached"
         cleanup_history = []
+        rejected_edges = []
+        link_cleanup = self.run_type == "translation"
 
         for cleanup_round in range(self.max_cleanup_rounds + 1):
             pass_iterations, stop_reason = self.optimize_one_pass(
@@ -1293,7 +1759,13 @@ class GlobalOptimization:
             if cleanup_round >= self.max_cleanup_rounds:
                 break
 
-            cleanup = self.reject_bad_real_matches()
+            if link_cleanup:
+                cleanup = self.reject_bad_links()
+                for edge in cleanup["rejected_edges"]:
+                    edge["round"] = cleanup_round + 1
+                    rejected_edges.append(edge)
+            else:
+                cleanup = self.reject_bad_real_matches()
             cleanup["round"] = cleanup_round + 1
             cleanup_history.append(cleanup)
 
@@ -1312,6 +1784,8 @@ class GlobalOptimization:
         solve_stats["final_error"] = final_error
         solve_stats["final_match_stats"] = final_stats
         solve_stats["cleanup_history"] = cleanup_history
+        if link_cleanup:
+            solve_stats["weak_edge_rejection"] = {"rejected_edges": rejected_edges}
 
         total_dropped = sum(
             cleanup["rejected"]
@@ -1327,11 +1801,17 @@ class GlobalOptimization:
         print(f"Cleanup rounds:     {len(cleanup_history)}")
 
         for cleanup in cleanup_history:
+            detail = (
+                f"dropped {cleanup['changed_edges']:,} links"
+                if link_cleanup
+                else f"dropped {cleanup['rejected']:,} matches"
+            )
             print(
-                f"  Round {cleanup['round']}: "
-                f"dropped {cleanup['rejected']:,} matches"
+                f"  Round {cleanup['round']}: {detail}"
             )
 
+        if link_cleanup:
+            print(f"Total links dropped: {len(rejected_edges):,}")
         print(f"Total dropped:      {total_dropped:,}")
         print(f"Stop:               {stop_reason}")
         print("=" * 72)
@@ -1347,3 +1827,116 @@ class GlobalOptimization:
 
         return self.tiles, self.validation_stats
     
+    def translation_fit_model(self, translation_model, tile):
+        """Weighted pure translation; used by the reference fitting interface."""
+        weights = np.asarray(tile["_weights"], dtype=np.float64)
+        if not np.all(np.isfinite(weights)) or np.any(weights < 0.0):
+            raise ValueError("Translation fit weights must be finite and non-negative")
+        active = weights > 0.0
+        if not np.any(active):
+            return translation_model
+        p = tile["_p1_l"][active]
+        q = tile["_p2_w"][active]
+        w = weights[active]
+        translation = np.sum((q - p) * w[:, None], axis=0) / np.sum(w)
+        for row in range(3):
+            for col in range(3):
+                translation_model[f"m{row}{col}"] = float(row == col)
+            translation_model[f"m{row}3"] = float(translation[row])
+        return translation_model
+
+    def reject_bad_links(self):
+        """Reject one outlier translation link per round, protecting graph bridges."""
+        self.sync_arrays_to_matches()
+        edges = {}
+        for tile in self.tiles:
+            tp, setup = tile["view"].split(",")
+            view = (int(tp.split(":")[1]), int(setup.split(":")[1]))
+            for match in tile.get("matches", []):
+                if self.is_synthetic_match(match):
+                    continue
+                weight = float(match.get("weight", match.get("base_weight", 1.0)))
+                edge_key = match.get("edge_key")
+                match_key = match.get("match_key")
+                if edge_key is None or match_key is None:
+                    if weight > 0.0:
+                        raise ValueError("Active match is missing edge_key or match_key")
+                    continue
+                edge = edges.setdefault(edge_key, {"views": set(), "copies": [], "residuals": {}})
+                edge["views"].add(view)
+                edge["copies"].append(match)
+                if weight <= 0.0 or match_key in edge["residuals"]:
+                    continue
+                p1 = np.asarray(match["p1"]["w"], dtype=np.float64)
+                p2 = np.asarray(match["p2"]["w"], dtype=np.float64)
+                edge["residuals"][match_key] = float(np.linalg.norm(p1 - p2))
+        links = {}
+        for edge in edges.values():
+            if not edge["residuals"]:
+                continue
+            if len(edge["views"]) != 2:
+                raise ValueError(f"Expected two endpoint views, got {edge['views']}")
+            pair = tuple(sorted(edge["views"]))
+            link = links.setdefault(pair, {"copies": [], "residuals": {}})
+            link["copies"].extend(edge["copies"])
+            link["residuals"].update(edge["residuals"])
+        errors = {pair: float(np.mean(list(link["residuals"].values()))) for pair, link in links.items()}
+        if not errors:
+            return {
+                "rejected": 0, "candidate_count": 0, "changed_edges": 0,
+                "active_edges": 0, "threshold": None,
+                "protected_edges": [], "rejected_edges": [],
+            }
+        residuals = np.asarray(list(errors.values()), dtype=np.float64)
+        if not np.all(np.isfinite(residuals)):
+            raise ValueError("Non-finite link residuals")
+        median = float(np.median(residuals))
+        mad = float(np.median(np.abs(residuals - median)))
+        threshold = max(float(self.absolute_threshold), median + float(self.relative_threshold) * 1.4826 * mad)
+        candidates = sorted(
+            (pair for pair, error in errors.items() if error > threshold),
+            key=lambda pair: (-errors[pair], pair),
+        )
+        adjacency = {}
+        for a, b in links:
+            adjacency.setdefault(a, set()).add(b)
+            adjacency.setdefault(b, set()).add(a)
+        protected_edges = []
+        rejected_edges = []
+        rejected_matches = 0
+        for a, b in candidates:
+            adjacency[a].remove(b)
+            adjacency[b].remove(a)
+            visited = {a}
+            stack = [a]
+            while stack and b not in visited:
+                view = stack.pop()
+                for neighbor in adjacency[view]:
+                    if neighbor not in visited:
+                        visited.add(neighbor)
+                        stack.append(neighbor)
+            tp_a, setup_a = a
+            tp_b, setup_b = b
+            record = {
+                "edge_key": [setup_a, setup_b], "tp_a": tp_a, "tp_b": tp_b,
+                "error": errors[(a, b)], "threshold": threshold,
+            }
+            if b not in visited:
+                adjacency[a].add(b)
+                adjacency[b].add(a)
+                protected_edges.append(record)
+                continue
+            link = links[(a, b)]
+            for match in link["copies"]:
+                match["cleanup_weight"] = 0.0
+                match["weight"] = 0.0
+            rejected_matches = len(link["residuals"])
+            rejected_edges.append(record)
+            break
+        self.refresh_weight_arrays_from_matches()
+        return {
+            "rejected": rejected_matches, "candidate_count": len(candidates),
+            "changed_edges": len(rejected_edges), "active_edges": len(links),
+            "threshold": threshold, "protected_edges": protected_edges,
+            "rejected_edges": rejected_edges,
+        }

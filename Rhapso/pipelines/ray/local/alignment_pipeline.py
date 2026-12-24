@@ -1,6 +1,6 @@
 from Rhapso.pipelines.ray.interest_point_detection import InterestPointDetection
 from Rhapso.pipelines.ray.interest_point_matching import InterestPointMatching
-from Rhapso.pipelines.ray.phase_correlation_matching import PhaseCorrelationMatching
+from Rhapso.pipelines.ray.phase_correlation import PhaseCorrelation
 from Rhapso.pipelines.ray.solver import Solver
 from Rhapso.pipelines.ray.split_dataset import SplitDataset
 from Rhapso.evaluation.matching_metrics import MatchingMetrics
@@ -204,7 +204,7 @@ metrics_split_affine = MatchingMetrics(
 # features. It measures a displacement per overlap by FFT and writes the results as
 # ordinary correspondences, so the solver stages below are unchanged. Enable it with
 # use_phase_correlation: true in the param file.
-phase_correlation_matching = PhaseCorrelationMatching(
+phase_correlation_matching = PhaseCorrelation(
     xml_input_path=config["xml_file_path_matching_rigid"],
     n5_output_path=config["n5_matching_output_path"],
     input_type=config["file_type"],

@@ -1,0 +1,48 @@
+
+
+# Phase correlation
+xml_input_path: &xml_input_path 's3://aind-scratch-data/sean.fite/HCR_831990_2026-05-11-bigstitcher.xml'
+image_file_prefix: 's3://aind-open-data/HCR_831990_2026-05-11_00-00-00_processed_2026-11-13_20-24-05/image_radial_correction/'
+n5_output_path: &n5_output_file_prefix 's3://aind-scratch-data/sean.fite/ph_corr/HCR_831990-ph-corr/'
+input_type: 'zarr'
+match_type_rigid: 'translation'
+phase_correlation_label: 'phasecorr'
+method: 'phase'
+window: true
+channel_mode: 'single'
+channel: 0
+peak_mode: 'centroid'
+centroid_radius: 2
+min_peak: 0.15
+min_peak_ratio: 1.25
+candidate_count: 5
+include_diagonals: true
+exclusion_radius: 3
+max_shift: [64, 64, 32]  # Full-resolution XYZ
+dsxy: 4
+dsz: 4
+qc_csv_path: null  # Optional per-overlap diagnostics
+
+# Translation solver
+n5_input_path: *n5_output_file_prefix
+min_matches: 3
+damp: 1.0
+max_iterations: 10000
+max_allowed_error: .inf
+max_plateauwidth: 200
+run_type_solver_rigid: 'translation'
+xml_file_path_solver_rigid: *xml_input_path
+xml_file_path_output_rigid: &rigid_solver_xml_output 's3://aind-scratch-data/sean.fite/ph_corr/HCR_831990-ph-corr/rhapso-solver-rigid.xml'
+metrics_output_path_rigid: &rigid_solver_history_output 's3://aind-scratch-data/sean.fite/ph_corr/HCR_831990-ph-corr/metrics/rigid-metrics.json'
+regularization_weight_solver_rigid: 1.0
+relative_threshold_rigid: 3.5
+absolute_threshold_rigid: 7.0
+max_cleanup_rounds_rigid: 6
+fixed_tile_rigid:
+
+# Metrics
+downsample_xyz: [4.0, 4.0, 4.0]
+alignment_base: *n5_output_file_prefix
+pre_xml_path_rigid: *xml_input_path
+post_xml_path_rigid: *rigid_solver_xml_output
+solver_history_path_rigid: 's3://aind-scratch-data/sean.fite/ph_corr/HCR_831990-ph-corr/translation-solver_metrics.txt'

@@ -3,7 +3,7 @@ import unittest
 import numpy as np
 from scipy.ndimage import shift as ndimage_shift
 
-from Rhapso.matching.phase_correlation import PhaseCorrelation
+from Rhapso.ph_corr.correlation_estimator import PhaseCorrelation
 
 """
 Tests for FFT phase-correlation tile matching.

@@ -1,33 +1,30 @@
 import json
-
 import fsspec
 import numpy as np
 import pandas as pd
 
 """
-Save Phase Correlation Points writes the cutout centres as interest points so the
-existing solver can consume phase-correlation results as ordinary correspondences.
+Save phase-correlation endpoints as interest points for the existing solver.
 
-Rhapso's match format stores correspondences as point-ID references -- source_point_id
-and target_point_id are positional row indices into a view's points.parquet -- so a
-measured shift only becomes a constraint once both of its endpoints exist as points. This
-mirrors Rhapso/split_dataset/save_points.py, which does the same thing for split
-"fake points", including merging into the manifest and point index that detection wrote
-rather than replacing them.
-
-Points are written in each view's downsampled xyz voxel coordinates, matching the
-"coordinate_order": "x,y,z" the manifest declares and the space
-Rhapso/detection/save_interest_points.py writes.
+1. Load the existing point manifest and index, or initialize them if absent.
+2. Build point tables in downsampled XYZ voxel coordinates, preserving input
+   order so point IDs match the row indices referenced by correspondences.
+3. Save each view's points as Parquet under the specified label, with
+   sequential point IDs and NaN intensity values.
+4. Merge output paths and point counts into the manifest and index,
+   replacing entries for the same timepoint, setup, and label.
+5. Write the updated manifest and point index, preserving unrelated entries.
 """
-
 
 class SavePhaseCorrelationPoints:
     def __init__(self, points_by_view, n5_output_path, label):
+        """Store per-view coordinates, the output prefix, and the point label."""
         self.points_by_view = points_by_view
         self.alignment_prefix = str(n5_output_path).rstrip("/")
         self.label = str(label)
 
     def join_uri(self, *parts):
+        """Join path components while preserving the first component's URI scheme."""
         return "/".join(
             str(part).strip("/") if i > 0 else str(part).rstrip("/")
             for i, part in enumerate(parts)
@@ -35,9 +32,11 @@ class SavePhaseCorrelationPoints:
         )
 
     def get_fs_and_path(self, uri):
+        """Resolve a local or remote URI to its filesystem and path."""
         return fsspec.core.url_to_fs(uri)
 
     def ensure_parent_dir(self, uri):
+        """Resolve the filesystem and path, creating the parent directory if needed."""
         fs, path = self.get_fs_and_path(uri)
         parent = path.rsplit("/", 1)[0] if "/" in path else ""
 
@@ -47,17 +46,20 @@ class SavePhaseCorrelationPoints:
         return fs, path
 
     def exists(self, uri):
+        """Check whether a local or remote path exists."""
         fs, path = self.get_fs_and_path(uri)
 
         return fs.exists(path)
 
     def read_json(self, uri):
+        """Read JSON from a local or remote source."""
         fs, path = self.get_fs_and_path(uri)
 
         with fs.open(path, "r") as f:
             return json.load(f)
 
     def write_json(self, uri, obj):
+        """Write formatted JSON to a local or remote destination."""
         fs, path = self.ensure_parent_dir(uri)
 
         with fs.open(path, "w") as f:
@@ -65,18 +67,21 @@ class SavePhaseCorrelationPoints:
             f.write("\n")
 
     def read_parquet(self, uri):
+        """Read a local or remote Parquet table into a DataFrame."""
         fs, path = self.get_fs_and_path(uri)
 
         with fs.open(path, "rb") as f:
             return pd.read_parquet(f, engine="pyarrow")
 
     def write_parquet(self, uri, df):
+        """Write a DataFrame as Parquet without its pandas index."""
         fs, path = self.ensure_parent_dir(uri)
 
         with fs.open(path, "wb") as f:
             df.to_parquet(f, engine="pyarrow", index=False)
 
     def point_relative_path(self, timepoint, setup):
+        """Return the point table path relative to the output prefix."""
         return (
             f"points/"
             f"timepoint={int(timepoint)}/"
@@ -86,15 +91,18 @@ class SavePhaseCorrelationPoints:
         )
 
     def manifest_uri(self):
+        """Return the root interest-point manifest location."""
         return self.join_uri(self.alignment_prefix, "manifest.json")
 
     def point_index_uri(self):
+        """Return the root point index location."""
         return self.join_uri(self.alignment_prefix, "point_index.parquet")
 
     def points_to_dataframe(self, coordinates):
-        """
-        Build the points table. point_id is the row index, which is what correspondences
-        reference -- so these rows must never be reordered after the matches are written.
+        """Build an XYZ point table with sequential IDs and NaN intensities.
+
+        Preserve coordinate order because correspondences reference positional
+        row indices. These rows must not be reordered after matches are written.
         """
         coords = np.asarray(coordinates, dtype=np.float64).reshape(-1, 3)
 
@@ -109,6 +117,7 @@ class SavePhaseCorrelationPoints:
         )
 
     def load_manifest(self):
+        """Load the existing interest-point manifest or initialize an empty one."""
         uri = self.manifest_uri()
 
         if self.exists(uri):
@@ -127,6 +136,7 @@ class SavePhaseCorrelationPoints:
         }
 
     def load_point_index(self):
+        """Load the existing point index or return an empty table with its columns."""
         uri = self.point_index_uri()
 
         if self.exists(uri):
@@ -137,6 +147,11 @@ class SavePhaseCorrelationPoints:
         )
 
     def save_points(self):
+        """Save each view's point table and merge its metadata into existing outputs.
+
+        Replace manifest and index entries for matching timepoint, setup, and
+        label combinations while preserving unrelated entries.
+        """
         manifest = self.load_manifest()
         manifest.setdefault("points", {})
         manifest.setdefault("storage", {})
@@ -191,9 +206,7 @@ class SavePhaseCorrelationPoints:
         self.write_parquet(self.point_index_uri(), index_df)
 
     def run(self):
-        """
-        Executes the entry point of the script.
-        """
+        """Save points and update their metadata, skipping an empty view mapping."""
         if not self.points_by_view:
             print("No phase correlation points to save")
             return

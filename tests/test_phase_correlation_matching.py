@@ -10,8 +10,8 @@ import unittest
 import numpy as np
 import pandas as pd
 
-from Rhapso.pipelines.ray.phase_correlation_matching import (
-    PhaseCorrelationMatching,
+from Rhapso.pipelines.ray.phase_correlation import (
+    PhaseCorrelation,
     ratio_for_qc,
 )
 
@@ -144,7 +144,7 @@ class TestPhaseCorrelationMatching(unittest.TestCase):
         )
         kwargs.update(overrides)
 
-        return PhaseCorrelationMatching(**kwargs)
+        return PhaseCorrelation(**kwargs)
 
     def settings_from(self, stage):
         return {
@@ -220,8 +220,8 @@ class TestPhaseCorrelationMatching(unittest.TestCase):
         The whole point of the mode: box_a (window) is larger than box_b (template),
         unlike grid/single mode where they are always identical.
         """
-        from Rhapso.matching.overlap_cutouts import OverlapCutouts
-        from Rhapso.matching.phase_correlation import PhaseCorrelation
+        from Rhapso.ph_corr.overlap_cutouts import OverlapCutouts
+        from Rhapso.ph_corr.correlation_estimator import PhaseCorrelation
 
         data_global, view_registrations, view_a, view_b = self.fixtures()
         stage = self.stage(cutout_mode="window", cutout_size=(24, 24, 16),
@@ -429,7 +429,7 @@ class TestCoplanarWarning(unittest.TestCase):
         return [{"error": None, "cutouts": cutouts}]
 
     def warning_for(self, z_values, match_type="rigid"):
-        stage = PhaseCorrelationMatching("x.xml", "out", "zarr", "", match_type=match_type)
+        stage = PhaseCorrelation("x.xml", "out", "zarr", "", match_type=match_type)
         buffer = io.StringIO()
 
         with contextlib.redirect_stdout(buffer):
@@ -477,7 +477,7 @@ class TestQcRatioColumn(unittest.TestCase):
     def test_qc_csv_writes_a_phase_row(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "qc.csv")
-            stage = PhaseCorrelationMatching("x.xml", "out", "zarr", "",
+            stage = PhaseCorrelation("x.xml", "out", "zarr", "",
                                              method="phase", qc_csv_path=path)
 
             row = {"view_a": "(tpId=0, setupId=0)", "view_b": "(tpId=0, setupId=1)",

@@ -2,7 +2,7 @@ import unittest
 
 import numpy as np
 
-from Rhapso.matching.overlap_cutouts import OverlapCutouts
+from Rhapso.ph_corr.overlap_cutouts import OverlapCutouts
 
 """
 Tests for overlap cutout placement.

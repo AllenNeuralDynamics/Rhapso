@@ -3,7 +3,7 @@ import unittest
 import dask.array as da
 import numpy as np
 
-from Rhapso.matching.tile_volume_reader import TileVolumeReader, is_retriable
+from Rhapso.ph_corr.tile_volume_reader import TileVolumeReader, is_retriable
 
 """
 Tests for channel reduction.
