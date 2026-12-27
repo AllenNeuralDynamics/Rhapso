@@ -1,8 +1,8 @@
 # Rhapso
 
-This is the official code base for **Rhapso**, a modular Python toolkit for stitching (alignment and fusion) large-scale microscopy datasets. 
+This is the official code base for **Rhapso**, a modular Python toolkit for stitching (alignment and fusion) of large-scale (100+ terabyte) microscopy datasets.
 
-Now Supporting Zarr v3
+**Now supporting Zarr v3**
 
 [![License](https://img.shields.io/badge/license-MIT-brightgreen)](LICENSE)
 [![Python Version](https://img.shields.io/badge/python-3.11-blue.svg)](https://www.python.org/downloads/)
@@ -12,176 +12,99 @@ Now Supporting Zarr v3
 
 <br>
 
+<img width="763" height="622" alt="Rhapso interactive CLI" src="https://github.com/user-attachments/assets/4a4b3995-efca-41d5-9732-8fd671c371b7" />
+
+<br>
+
 ## Table of Contents
+
 - [Summary](#summary)
 - [Contact](#contact)
 - [Supported Features](#supported-features)
-- [Performance](#performance)
-- [Layout](#layout)
-- [Installation](#installation)
-- [How To Start](#how-to-start)
+- [Get started](#get-started)
 - [Try Rhapso on Sample Data](#try-rhapso-on-sample-data)
-- [Ray](#ray)
-- [Run Locally w/ Ray](#run-locally-with-ray)
-- [Run on AWS Cluster w/ Ray](#run-on-aws-cluster-with-ray)
+- [Quality Control](#quality-control)
+- [Custom workflows and contributions](#custom-workflows-and-contributions)
+- [Data loading and metadata](#data-loading-and-metadata)
+- [Developers and automated pipelines](#developers-and-automated-pipelines)
 - [Access Ray Dashboard](#access-ray-dashboard)
 - [Parameters](#parameters)
-- [Tuning Guide](#tuning-guide)
 - [Build Package](#build-package)
-  - [Using the Built `.whl` File](#using-the-built-whl-file)
 
 ---
 
+<br>
+
 ## Summary
-Rhapso is a set of Python components used to register, align, and fuse large-scale images. Its stateless components can run on a single machine or scale out across cloud-based clusters. 
 
-The core Rhapso components are not tied to any specific cloud service, infrastructure, image type, or imaging modality. The only requirement is 3D image data in NumPy arrays. The initial use case is large-scale, overlapping, tile-based, multiscale 3D microscopy datasets (OME Zarr) hosted in S3, but the same components can be adapted to many other large image workflows.
+Rhapso is a set of Python components used to register, align, and fuse large-scale images on a single machine or across a cloud-based cluster.
 
-**Looking forward, we are developing an automated QC system for alignment.**
+---
 
 <br>
 
 ## Contact
-Questions or want to contribute? Please open an issue..
+
+Questions or want to contribute? [Open an issue](https://github.com/AllenNeuralDynamics/Rhapso/issues).
+
+---
 
 <br>
 
 ## Supported Features
-- **Interest Point Detection** - DOG based feature detection
-- **Interest Point Matching** - Descriptor based RANSAC to match feature points
-- **Phase Correlation Matching** - FFT based overlap registration for data without localisable features
-- **Global Optimization** - Align matched features between tile pairs globally
+
+- **Interest Point Detection** - DoG-based feature detection
+- **Interest Point Matching** - Descriptor-based RANSAC to match feature points
+- **Phase Correlation Matching** - FFT-based overlap registration for data without localisable features
+- **Solver** - Align matched features between tile pairs globally
+- **R2R Registration** - Align imaging rounds, generate a TPS displacement field, and warp the moving volume into the reference coordinate space
 - **Affine Fusion** - Fuse tiles using generated alignments up to affine
-- **Multiscale** - Add lower resolution scaling to dataset
-- **Validation and Visualization Tools** - Validate component specific results for the best output
-- **ZARR** - Zarr data as input
+- **Multiscale** - Generate lower-resolution image pyramids
+- **Validation and Visualization Tools** - Evaluate component results and alignment quality
+- **Zarr** - Zarr data as input
 - **TIFF** - TIFF data as input
-- **AWS** - AWS S3 based input/output and Ray based EC2 instances
+- **AWS** - AWS S3 input/output and Ray-based EC2 execution
 - **Scale** - Tested on 130 TB of data without downsampling
 
 ---
 
 <br>
 
+## Get started
 
-## Layout
+Use Rhapso’s interactive CLI to run image alignment, fusion, multiscale generation, and round-to-round registration.
 
-```
-Rhapso/
-└── rhapso/
-    ├── data_prep/        # Data readers and XML/DataFrame preparation
-    ├── detection/        # Difference-of-Gaussian interest point detection
-    ├── matching/         # RANSAC-based interest point matching
-    ├── solver/           # Global optimization and transform solving
-    ├── affine_fusion/    # Affine fusion 
-    ├── multiscale/       # Multiscale OME-Zarr pyramid generation
-    ├── split_dataset/    # Dataset splitting utilities
-    ├── evaluation/       # QC and visualization helpers
-    ├── util/             # Miscellaneous XML/QC/Neuroglancer utilities
-    └── pipelines/
-        └── ray/
-            ├── aws/      # AWS Ray cluster entry points and config templates
-            ├── local/    # Local Ray entry points
-            ├── param/    # Example/template YAML parameter files
-            ├── interest_point_detection.py
-            ├── interest_point_matching.py
-            ├── solver.py
-            ├── affine_fusion.py
-            ├── multiscale.py
-            └── split_dataset.py
-```
+### 1. Install the prerequisites
 
----
+Install [Git](https://git-scm.com/downloads) and [uv](https://docs.astral.sh/uv/getting-started/installation/), then open a new terminal.
 
-<br>
-
-
-## Installation
-
-Rhapso requires Python 3.11 or newer. The examples below use Python 3.11.
-
-### Option 1: Install from PyPI (recommended)
-
-#### macOS and Linux
-
-```bash
-python3.11 -m venv .venv
-source .venv/bin/activate
-
-python -m pip install --upgrade pip
-python -m pip install Rhapso
-```
-
-#### Windows PowerShell
-
-```powershell
-py -3.11 -m venv .venv
-.\.venv\Scripts\Activate.ps1
-
-python -m pip install --upgrade pip
-python -m pip install Rhapso
-```
-
-#### Conda
-
-```bash
-conda create -n rhapso python=3.11
-conda activate rhapso
-
-python -m pip install Rhapso
-```
-
-### Option 2: Install from GitHub (developers)
+### 2. Clone and install Rhapso
 
 ```bash
 git clone https://github.com/AllenNeuralDynamics/Rhapso.git
 cd Rhapso
-
-python3.11 -m venv .venv
-source .venv/bin/activate
-
-python -m pip install --upgrade pip
-python -m pip install -e .
+uv sync --python 3.11
 ```
 
-On Windows, use the PowerShell environment creation and activation commands shown above, then run `python -m pip install -e .` from the repository root. The editable install includes the dependencies declared by Rhapso.
+### 3. Launch the CLI
 
----
+**macOS / Linux**
 
-<br>
+```bash
+source .venv/bin/activate
+rhapso
+```
 
-## How to Start
+**Windows PowerShell**
 
-Rhapso is driven by **pipeline scripts**.
+```powershell
+.\.venv\Scripts\Activate.ps1
+rhapso
+```
 
-- Each pipeline script requires an associated **xml and param file** (e.g. in `Rhapso/pipelines/ray/param/`).
-- If you are running on a cluster, you’ll also have a **Ray cluster config** (e.g. in `Rhapso/pipelines/ray/aws/config/`).
+Choose a component or workflow from the menu. The CLI guides you through execution settings, input and output locations, parameter editing, and confirmation before running.
 
-A good way to get started:
-
-1. **Pick a template pipeline script**  
-   For example:
-   - `Rhapso/pipelines/ray/local/alignment_pipeline.py` (local)
-   - `Rhapso/pipelines/ray/aws/alignment_pipeline.py` (AWS/Ray cluster)
-   - `Rhapso/pipelines/ray/local/fusion_pipeline.py` (local)
-   - `Rhapso/pipelines/ray/aws/fusion_pipeline.py` (AWS/Ray cluster)
-
-3. **Point it to your param file**  
-   Update the `with open("...param.yml")` line so it reads your own parameter YAML.
-   - [Run Locally w/ Ray](#run-locally-with-ray)
-
-4. **Generate your xml file**  
-   The XML file is how we define your input data. If you need to generate one, we have an example XML generator for zarr inputs at `Rhapso/util/generate_xml.py`.
-
-5. **(Optional) Point it to your cluster config**  
-   If you’re using AWS/Ray, update the cluster config path.
-   - [Run on AWS Cluster w/ Ray](#run-on-aws-cluster-with-ray)
-
-6. **Edit the params to match your dataset**  
-   Paths, downsampling, thresholds, matching/solver settings, etc.
-
-7. **Run the pipeline**  
-   The pipeline script will call the Rhapso components (detection, matching, solver, fusion) in the order defined in the script using the parameters you configured.
+To use Rhapso again, open a terminal in the repository, activate the environment, and run `rhapso`.
 
 ---
 
@@ -189,130 +112,174 @@ A good way to get started:
 
 ## Try Rhapso on Sample Data
 
-The quickest way to get familiar with Rhapso is to run it on a real dataset. We have a small (10GB) Z1 example hosted in a public S3 bucket, so you can access it without special permissions. It’s a good starting point to copy and adapt for your own alignment workflows.
+We provide a small Z1 example, approximately 10 GB, in a public S3 bucket. Use it to explore the CLI and adapt an alignment workflow for your own data.
 
-XML (input)
-- s3://aind-open-data/HCR_802704_2025-08-30_02-00-00_processed_2025-10-01_21-09-24/image_tile_alignment/single_channel_xmls/channel_488.xml
+**Image input directory**
 
-Image prefix (referenced by the XML)
-- s3://aind-open-data/HCR_802704_2025-08-30_02-00-00_processed_2025-10-01_21-09-24/image_radial_correction/
+```text
+s3://aind-open-data/HCR_802704_2025-08-30_02-00-00_processed_2025-10-01_21-09-24/image_radial_correction/
+```
 
-<br>
+| Setting | Value |
+| :------ | :---- |
+| Image format | Zarr |
+| Channel name for XML generation | `488` |
 
-Use the [Parameters](#parameters) table and [Tuning Guide](#tuning-guide) if you need help picking params.
+Choose your own output directory when prompted.
 
-<br>
+See [Parameters](#parameters) for guidance on the available settings.
 
-**Note:** Occasionally we clean up our aind-open-data bucket. If you find this dataset does not exist, please create an issue and we will replace it.
+> [!NOTE]
+> Example datasets may occasionally be removed during bucket cleanup. If the dataset is unavailable, please open an issue so we can replace it.
 
 ---
 
 <br>
 
-## Ray
+## Quality Control
 
-**Ray** is a Python framework for parallel and distributed computing. It lets you run regular Python functions in parallel on a single machine **or** scale them out to a cluster (e.g., AWS) with minimal code changes. In Rhapso, we use Ray to process large scale datasets.
+Rhapso combines metrics and visual QC to make parameter tuning easier. Review your results, adjust settings, and compare runs with clear visual feedback.
 
-- Convert a function into a distributed task with `@ray.remote`
-- Control scheduling with resource hints (CPUs, memory)
+### Interest point alignment QC
+
+Evaluate the complete detection, matching, and solver workflow using alignment metrics and visualizations.
+
+<img width="100%" alt="Interest point alignment QC example 1" src="https://github.com/user-attachments/assets/87697907-e9e6-4e03-8e35-679c583e2023" />
 
 <br>
-  
-> [!TIP]
-> Ray schedules **greedily** by default and each task reserves **1 CPU**, so if you fire many tasks, Ray will try to run as many as your machine advertises—often too much for a laptop. Throttle concurrency explicitly so you don’t overload your system. Use your machine's activity monitor to track this or the Ray dashboard to monitor this on your cluster:
->
-> - **Cap by CPUs**:
->   ```python
->   @ray.remote(num_cpus=3)   # Ray will schedule each time 3 cpus are available
->   ```
-> - **Cap by Memory and CPU** if Tasks are RAM-Heavy (bytes):
->   ```python
->   @ray.remote(num_cpus=2, memory=4 * 1024**3)  # 4 GiB and 2 CPU per task>
->   ```
-> - **No Cap** on Resources:
->   ```python
->   @ray.remote             
->   ```
-> - **Good Local Default:**
->   ```python
->   @ray.remote(num_cpus=2)
->   ```
+
+<img width="100%" alt="Interest point alignment QC example 2" src="https://github.com/user-attachments/assets/463958a4-39f5-423a-88e9-54dea5f794dd" />
+
+<br>
+
+### Phase correlation alignment QC
+
+Evaluate the phase-correlation and solver workflow using alignment metrics and image projections with pairwise links.
+
+<img width="100%" alt="Phase correlation alignment QC with pairwise links" src="https://github.com/user-attachments/assets/53b826c9-8bb0-48d6-be6b-688e6cfa39a8" />
 
 ---
 
 <br>
 
+## Custom Workflows and Contributions
 
-## Run Locally with Ray
+Need support for a different dataset, processing step, or workflow? [Open an issue](https://github.com/AllenNeuralDynamics/Rhapso/issues) to describe your use case, request help, or propose a contribution.
 
-### 1. Edit or create param file (templates in codebase)
-```python
-Rhapso/pipelines/ray/param/
-```
+You can also save frequently used workflows as Python scripts with accompanying YAML parameter files.
 
-### 2. Update alignment pipeline script to point to param file
-```python
-with open("Rhapso/pipelines/ray/param/your_param_file.yml", "r") as file:
-    config = yaml.safe_load(file)
-```
-
-### 3. Run local alignment pipeline script
-```python
-python Rhapso/pipelines/ray/local/alignment_pipeline.py
-
-```
+If your workflow could help other users, consider contributing it as an example pipeline or a new CLI option.
 
 ---
 
 <br>
 
+## Data Loading and Metadata
 
-## Run on AWS Cluster with Ray
+For a new dataset, the main integration work is often loading the images and interpreting their spatial metadata. Different acquisition systems store image positions, rotations, and transformations in different ways.
 
-### 1. Edit/create param file (templates in codebase)
-```python
-Rhapso/pipelines/ray/param/
+Before running alignment, establish:
+
+- **Image access:** file locations, storage format, resolution levels, and axis order.
+- **Spatial calibration:** voxel sizes and physical units.
+- **View geometry:** tile positions, rotations, transformations, channels, and timepoints.
+
+Rhapso includes readers and XML-generation utilities for supported data layouts. Other layouts may require a reader or metadata adapter to represent the dataset correctly. Image files alone may not contain all the positioning information.
+
+If you need help adapting your data, include a description of its storage layout and an example of its metadata when opening an issue.
+
+---
+
+<br>
+
+## Developers and Automated Pipelines
+
+Rhapso can also run directly from Python without the interactive CLI. Use the existing pipeline scripts for repeatable runs, scheduled jobs, or integration into a larger processing system.
+
+The scripts show how to load YAML parameters, call processing components, run metrics and QC, and manage local or AWS execution.
+
+### Run an existing pipeline
+
+With the environment from [Get started](#get-started) activated:
+
+1. Choose a workflow script from `Rhapso/pipelines/ray/local/` or `Rhapso/pipelines/ray/aws/`.
+2. Copy an appropriate example YAML from `Rhapso/pipelines/ray/param/` and update its input paths, output paths, and processing settings.
+3. Set the script’s parameter-file path to your YAML file. For AWS execution, also configure the cluster YAML and remote Python environment.
+4. Run the script from the repository root.
+
+**Fusion and multiscale — local**
+
+```bash
+python Rhapso/pipelines/ray/local/fusion_pipeline.py
 ```
 
-### 2. Update alignment pipeline script to point to param file
-```python
-with open("Rhapso/pipelines/ray/param/your_param_file.yml", "r") as file:
-    config = yaml.safe_load(file)
+**Fusion and multiscale — AWS**
+
+```bash
+python Rhapso/pipelines/ray/aws/fusion_pipeline.py
 ```
 
-### 3. Edit/create config file (templates in codebase)
-```python
-Rhapso/pipelines/ray/aws/config/
-```
+The AWS fusion example loads its configuration, starts the Ray cluster, runs `AffineFusion` followed by `MultiScale`, and includes cluster teardown.
 
-### 5. Update alignment pipeline script to point to config file
-```python
-unified_yml = "your_cluster_config_file_name.yml"
-```
+Other workflow examples include:
 
-### 7. Run AWS alignment pipeline script
-```python
-python Rhapso/pipelines/ray/aws/alignment_pipeline.py
-```
+- `alignment_pipeline.py`
+- `ph_corr_pipeline.py`
+- `aws/r2r_pipeline.py`
 
-> [!TIP]
-> - The pipeline script is set to always spin the cluster down, it is a good practice to double check in AWS.
-> - If you experience a sticky cache on run params, you may have forgotten to spin your old cluster down.
+### Build your own workflow
+
+Use an existing pipeline script as a starting point, or import processing classes such as `InterestPointDetection`, `PhaseCorrelation`, `Solver`, `AffineFusion`, and `MultiScale` from `Rhapso.pipelines.ray`.
+
+Your script defines:
+
+- The component sequence and parameter values.
+- The execution environment.
+- The metrics and QC steps appropriate to your workflow.
+
+Follow the existing pipeline examples when composing these steps.
+
+For automated runs, supply the required settings in configuration files and invoke the configured script from your scheduler or workflow system. AWS runs also require credentials and a compatible Rhapso installation on the cluster.
+
+---
 
 <br>
 
 ## Access Ray Dashboard
 
-**This is a great place to tune your cluster's performance.**
-1.	Find public IP of head node.
-2.	Replace the ip address and PEM file location to ssh into head node.
-     ```
-    ssh -i /You/path/to/ssh/key.pem -L port:localhost:port ubuntu@public.ip.address
-    ```
-4.	Go to dashboard.
-     ```
-    http://localhost:8265
-    ```
+Rhapso integrates with Ray to distribute parallel processing across workers on your machine or a cloud-based cluster.
+
+While a run is active, use the Ray Dashboard to monitor worker activity, task progress, CPU and memory usage, and worker logs.
+
+### Local runs
+
+Open the dashboard URL printed when Ray starts. The default is:
+
+http://localhost:8265
+
+### Cloud-based clusters
+
+The dashboard runs on the cluster’s head node.
+
+**1. Find the head node**
+
+Find its public IP address in your cloud console.
+
+**2. Create an SSH tunnel**
+
+Open a separate terminal:
+
+```bash
+ssh -N -i "/path/to/key.pem" -L 8265:127.0.0.1:8265 ubuntu@HEAD_NODE_PUBLIC_IP
+```
+
+Replace the key path and IP address with your cluster’s values. Use the SSH username configured for your cluster; this example uses `ubuntu`.
+
+**3. Open the dashboard**
+
+Visit http://localhost:8265 in your browser.
+
+Keep the SSH terminal open while monitoring. The dashboard is available while Ray is running.
 
 ---
 
@@ -320,211 +287,148 @@ python Rhapso/pipelines/ray/aws/alignment_pipeline.py
 
 ## Parameters
 
-There is no single set of parameters that will work well for every dataset. The optimal values depend on the characteristics of the data, the dataset size, and the accuracy required for alignment.
+The tables below summarize adjustable processing settings. Input paths, output paths, and execution settings are configured separately.
 
-The ranges below are examples intended to explain the available parameters, what they control, and the values commonly used for some of our light-sheet datasets. They should be treated as starting points and adjusted based on the quality of the detected peaks, matches, and final alignment.
-
-<br>
+The examples are starting points, not minimum or maximum limits. Suitable values depend on image resolution, signal intensity, feature size, overlap, and dataset size. Workflow YAML files may add stage-specific prefixes or suffixes to these parameter names.
 
 ### Detection
-```
-| Parameter          | Feature / step         | What it does                                                            | Example range\*      |
-| :----------------- | :--------------------- | :---------------------------------------------------------------------- | :------------------- |
-| `dsxy`             | Downsampling (XY)      | Reduces XY resolution                                                   | 1, 2, 4, 8, or 16    |
-| `dsz`              | Downsampling (Z)       | Reduces Z resolution                                                    | 1, 2, 4, 8, or 16    |
-| `min_intensity`    | Normalization          | Lower bound for intensity normalization prior to DoG                    | 0                    |
-| `max_intensity`    | Normalization          | Upper bound for intensity normalization prior to DoG                    | 100                  |
-| `sigma`            | DoG blur               | Gaussian blur scale (sets feature size), higher = smoother              | 1.1 - 2.8            |
-| `threshold`        | Peak detection (DoG)   | Peak gating threshold, higher = fewer points                            | 0.0001 - .9          |
-| `median_filter`    | Pre-filter (XY)        | Median filter size to suppress speckle/isolated noise before DoG        | 8                    |
-| `combine_distance` | Post-merge (DoG peaks) | Merge radius (voxels) to de-duplicate nearby detections                 | 1-16                 |
-| `chunks_per_bound` | Tiling/parallelism     | Amount of chunks per overlap bound, to optimize mem usage and run time  | 1 - 50               |
-| `max_spots`        | Post-cap               | Maximum detections per bound to prevent domination by dense regions     | 0 - 100,000          |
-```
+
+| Parameter | Feature / step | What it does | Example values |
+| :-------- | :------------- | :----------- | :------------- |
+| `dsxy` | Downsampling | Reduces XY resolution before detection | 1, 2, 4, 8, 16 |
+| `dsz` | Downsampling | Reduces Z resolution before detection | 1, 2, 4, 8, 16 |
+| `min_intensity` | Normalization | Lower intensity reference for normalization | 0 |
+| `max_intensity` | Normalization | Upper intensity reference for normalization | 60–65,535 |
+| `sigma` | Feature scale | Controls the size of features detected at the downsampled resolution | 0.8–10.0 or higher |
+| `threshold` | Peak detection | Minimum DoG response required to retain a peak; higher values retain fewer points | 0.0001–10.0 or higher |
+| `median_filter` | Background filtering | Applies XY median-background filtering before detection | 0–16 |
+| `combine_distance` | Point merging | Merges nearby detections | 1–32 |
+| `chunks_per_bound` | Parallelism | Splits each processing bound into smaller tasks | 1–1,000 or more |
+| `max_spots` | Point limit | Limits retained detections per bound; `0` disables the cap | 5,000–1,000,000 |
+| `overlap_only` | Processing region | Restricts detection to overlapping image regions | true / false |
+
+Threshold depends on intensity scaling and is not a probability constrained to 0–1.
+
+Choose a chunk count that fits the size and shape of the processing region. More chunks reduce individual task sizes but increase scheduling overhead.
+
 <br>
 
 ### Matching
-```
-| Parameter                 | Feature / step      | What it does                                                      | Example range  |
-| :------------------------ | :------------------ | :---------------------------------------------------------------- | :------------- |
-| `num_neighbors`           | Candidate search    | Number of nearest neighbors to consider per point                 | 3              |
-| `redundancy`              | Candidate search    | Extra neighbors added for robustness beyond `num_neighbors`       | 0 - 1          |
-| `significance`            | Ratio test          | Strictness of descriptor ratio test; larger = stricter acceptance | 3 - 5          |
-| `search_radius`           | Spatial gating      | Max spatial distance for candidate matches (in downsampled units) | 100 - 600      |
-| `num_required_neighbors`  | Candidate filtering | Minimum neighbors required to keep a candidate point              | 3              |
-| `ransac_sample_size`      | RANSAC              | Minimum sample size                                               | 3 - 5          |
-| `model_min_inliers`       | RANSAC              | Minimum correspondences to estimate a transform                   | 18 – 32        |
-| `inlier_factor`           | RANSAC              | Inlier tolerance scaling; larger = looser inlier threshold        | 30 – 100       |
-| `lambda_value`            | RANSAC              | Regularization strength during model fitting                      | 0.1 – 0.05     |
-| `num_iterations`          | RANSAC              | Number of RANSAC trials; higher = more robust, slower             | 10,0000        |
-| `regularization_weight`   | RANSAC              | Weight applied to the regularization term                         | .05 - 1.0      |
 
-```
+| Parameter | Feature / step | What it does | Example values |
+| :-------- | :------------- | :----------- | :------------- |
+| `match_type` | Transformation model | Selects the model used to fit correspondences | rigid, affine, split-affine |
+| `num_neighbors` | Descriptor construction | Number of neighbors used when constructing local descriptors | 3 |
+| `redundancy` | Descriptor construction | Adds neighbor combinations for more candidate descriptors | 0–1 |
+| `significance` | Descriptor filtering | Controls descriptor discrimination; larger values are stricter | 3–5 |
+| `search_radius` | Spatial filtering | Maximum spatial distance for candidate correspondences | 100–600 |
+| `num_required_neighbors` | Descriptor filtering | Number of neighbors required to construct a descriptor | 3 |
+| `ransac_sample_size` | RANSAC | Number of correspondences sampled for each model hypothesis | 3–6 |
+| `model_min_inliers` | RANSAC | Minimum inlier count required to accept a model | 10–100 |
+| `inlier_threshold` | RANSAC | Geometric residual tolerance for accepting inliers | 5–30 |
+| `min_inlier_ratio` | RANSAC | Minimum fraction of candidates that must support the model | 0.1–0.5 |
+| `num_iterations` | RANSAC | Maximum number of model-fitting trials | 10,000 |
+| `regularization_weight` | Model fitting | Controls regularization during transformation fitting | 0.0–1.0 |
+
 <br>
 
 ### Phase Correlation
 
-An alternative to detection + matching for data whose signal is speckle or diffuse
-texture rather than localisable blobs. It measures a displacement in every overlap by
-FFT and writes the results as ordinary point correspondences, so the solver and fusion
-stages are unchanged. Set `use_phase_correlation: true` in the param file.
+Estimate translations between overlapping images and generate correspondences for the global solver.
 
-Both `pc_method` values report `pc_min_peak` on the same scale, an NCC coefficient over
-the real overlap, so the gate means the same thing either way. They differ in how the lag
-is found: `ncc` scores every lag in the `pc_max_shift` box, while `phase` takes the
-strongest few peaks of a whitened FFT surface and scores only those. `phase` is the
-cheaper of the two, and its cost does not grow with `pc_max_shift`.
-
-`phase` reports no peak ratio and ignores `pc_min_peak_ratio`. A phase surface's peak
-height falls off with shift magnitude even when the shift is exactly right, so its
-runner-up is either a shoulder of the true peak (nearly the same NCC, so the ratio
-rejects good matches) or a noise artifact (near-zero NCC, so the ratio passes anything).
-Use `pc_min_peak` to gate `phase`, and `pc_method: ncc` if you need ambiguity rejection.
-
-```
-| Parameter                 | Feature / step   | What it does                                                        | Example range        |
-| :------------------------ | :--------------- | :------------------------------------------------------------------ | :------------------- |
-| `pc_method`               | Correlation      | `phase` locates by whitened FFT then scores by NCC; `ncc` scores every lag directly | phase, ncc         |
-| `pc_window`               | Correlation      | Hann window before the FFT, suppressing wrap-around edge energy      | true / false         |
-| `pc_channel_mode`         | Channel handling | `single` one channel, `mean` average, `magnitude` root-sum-of-squares | single, mean, magnitude |
-| `pc_channel`              | Channel handling | Which channel, when `pc_channel_mode` is `single`                    | 0 - N                |
-| `pc_cutout_mode`          | Sampling         | `single` one box per overlap, `grid` several spread through it        | single, grid         |
-| `pc_cutout_size`          | Sampling         | Box size in xyz voxels, grid mode                                    | [64,64,32] - [256,256,128] |
-| `pc_grid_counts`          | Sampling         | Boxes per axis. Needs > 1 per axis before an affine stage can fit    | [2,2,1] - [4,4,2]    |
-| `pc_max_cutout`           | Sampling         | Cap on the box size in single mode                                   | [512,512,256]        |
-| `pc_edge_margin`          | Masking          | Voxels trimmed from each tile edge; `[[0,0,0],[25,0,0]]` for low/high | [0,0,0] - [32,0,0]   |
-| `pc_peak_mode`            | Peak refinement  | `absolute` argmax, `centroid` weighted mean, `quadratic` Newton step | absolute, centroid, quadratic |
-| `pc_centroid_radius`      | Peak refinement  | Window radius for the weighted centroid                              | 1 - 4                |
-| `pc_min_peak`             | Quality gate     | Reject correlations weaker than this. An NCC coefficient for both methods | 0.05 - 0.4        |
-| `pc_min_peak_ratio`       | Quality gate     | Reject when a runner-up peak is comparable, i.e. ambiguous. Ignored by `phase` | 1.1 - 2.0     |
-| `pc_exclusion_radius`     | Quality gate     | Radius masked around a peak before looking for the next one          | 2 - 5                |
-| `pc_candidate_count`      | Correlation      | `phase` only: distinct phase peaks to score by NCC before picking one | 3 - 10              |
-| `pc_max_shift`            | Quality gate     | Reject shifts beyond this, in xyz voxels                             | [32,32,16] - [128,128,64] |
-| `pc_dsxy` / `pc_dsz`      | Optimization     | Downsampling used for the correlation reads                          | 1, 2, 4              |
-| `pc_min_matches_per_pair` | Graph pruning    | Drop a tile pair contributing fewer matches than this                | 1 - 4                |
-| `pc_qc_csv_path`          | QC               | Per-cutout diagnostics, readable by `evaluation/ph_corr_qc.py`       | path or null         |
-```
-
-> [!TIP]
-> Two settings interact with the solver in ways worth knowing. `pc_grid_counts` of
-> `[n, n, 1]` puts every cutout of an overlap in one plane, which is fine for a tile with
-> neighbours on several faces but rank deficient for a tile with only one neighbour --
-> keep at least 2 on the thin axis. And `pc_edge_margin` given as a single triple trims
-> *both* ends of each axis; since a seam is one tile's high edge against the other's low
-> edge, a large symmetric margin can consume the whole overlap. Use the `[low, high]`
-> form for one-sided artifacts like scan flyback.
+| Parameter | Feature / step | What it does | Example values |
+| :-------- | :------------- | :----------- | :------------- |
+| `method` | Correlation | Selects FFT phase correlation with NCC candidate scoring, or direct NCC search | phase, ncc |
+| `window` | Windowing | Applies a Hann window to the phase-correlation surface calculation | true / false |
+| `channel_mode` | Channel handling | Uses one channel, averages channels, or combines their magnitudes | single, mean, magnitude |
+| `channel` | Channel selection | Zero-based channel index when using `single` mode | 0 |
+| `peak_mode` | Peak refinement | Selects peak location and subpixel refinement | absolute, centroid, quadratic |
+| `centroid_radius` | Peak refinement | Neighborhood radius for centroid refinement | 2 |
+| `min_peak` | Quality filtering | Minimum overlap NCC score required to accept a match | 0.0–0.4 |
+| `min_peak_ratio` | Quality filtering | Minimum peak ratio for ambiguity rejection; ignored by `phase` | 1.1–2.0 |
+| `candidate_count` | Candidate selection | Number of phase peaks scored using NCC | 3–10 |
+| `include_diagonals` | Pair generation | Includes diagonally overlapping image pairs | true / false |
+| `exclusion_radius` | Peak separation | Suppresses the neighborhood around a peak when finding competing candidates | 3 |
+| `max_shift` | Search bounds | Search limits in full-resolution XYZ voxels | [64, 64, 32] |
+| `dsxy` | Downsampling | XY downsampling factor for correlation reads | 1, 2, 4, 8 |
+| `dsz` | Downsampling | Z downsampling factor for correlation reads | 1, 2, 4, 8 |
 
 <br>
 
 ### Solver
-```
-| Parameter            | Feature / step | What it does                                                       | Example range       |
-| :------------------- | :------------- | :----------------------------------------------------------------- | :------------------ |
-| `relative_threshold` | Graph pruning  | Reject edges with residuals above dataset-relative cutoff          | 3.5                 |
-| `absolute_threshold` | Graph pruning  | Reject edges above an absolute error bound (detection-space units) | 7.0                 |
-| `max_cleanup_rounds` | Graph pruning  | Number of cleanup rounds                                           | 3 - 5               |
-| `min_matches`        | Graph pruning  | Minimum matches required to retain an edge between tiles           | 3                   |
-| `damp`               | Optimization   | Damping for iterative solver; higher can stabilize tough cases     | 1.0                 |
-| `max_iterations`     | Optimization   | Upper bound on solver iterations                                   | 10,0000             |
-| `max_allowed_error`  | Optimization   | Overall error cap; `inf` disables hard stop by error               | `inf`               |
-| `max_plateauwidth`   | Early stopping | Stagnation window before stopping on no improvement                | 200                 |
 
-```
+| Parameter | Feature / step | What it does | Example values |
+| :-------- | :------------- | :----------- | :------------- |
+| `run_type` | Transformation model | Selects the transformation model optimized by the solver | translation, rigid, affine, split-affine |
+| `relative_threshold` | Outlier cleanup | Rejects edges above a dataset-relative residual threshold | 2.0–3.5 |
+| `absolute_threshold` | Outlier cleanup | Rejects edges above an absolute residual threshold | 3.0–7.0 |
+| `max_cleanup_rounds` | Outlier cleanup | Maximum number of correspondence-cleanup rounds | 0–10 |
+| `min_matches` | Graph connectivity | Minimum correspondences required to retain an edge between tiles | 1–3 |
+| `damp` | Optimization | Damping for iterative optimization | 1.0 |
+| `regularization_weight` | Model fitting | Controls regularization during transformation fitting | 0.0–1.0 |
+| `max_iterations` | Optimization | Maximum optimization iterations | 10,000 |
+| `max_allowed_error` | Convergence | Error target used by the optimizer | 3–5 |
+| `max_plateauwidth` | Early stopping | Stagnation window before stopping | 200 |
+| `fixed_tile` | Reference frame | Anchors a selected tile during optimization | null |
+
 <br>
 
 ### Split
-```
-| Parameter            | Feature / step | What it does                                       | Example range       |
-| :------------------- | :------------- | :------------------------------------------------- | :------------------ |
-| `point_density`      | Fake points    | Controls overlap point count                       | 1.0                 |
-| `min_points`         | Fake points    | Min points per overlap                             | 20                  |
-| `max_points`         | Fake points    | Max points per overlap                             | 800                 |
-| `error`              | Fake points    | Adds random coordinate jitter                      | 0.5                 |
-| `exclude_radius`     | Fake points    | Prevents points from being too close               | 200                 |
-| `target_image_size`  | Grid split     | Desired split tile size                            | [5000, 5000, 3400]  |
-| `target_overlap`     | Grid split     | Desire tile overlap size                           | [128, 128, 128]     |
 
-```
+| Parameter | Feature / step | What it does | Example values |
+| :-------- | :------------- | :----------- | :------------- |
+| `point_density` | Synthetic points | Controls synthetic point density in overlaps | 1.0 |
+| `min_points` | Synthetic points | Minimum points per overlap | 20 |
+| `max_points` | Synthetic points | Maximum points per overlap | 300–800 |
+| `error` | Synthetic points | Adds random coordinate jitter | 0.5 |
+| `exclude_radius` | Synthetic points | Controls minimum separation between points | 100–200 |
+| `target_image_size` | Grid splitting | Desired split tile size in XYZ | [2500, 2500, 1700] |
+| `target_overlap` | Grid splitting | Desired overlap size in XYZ | [128, 128, 128] |
+
 <br>
 
 ### Fusion
-```
-| Parameter            | Feature / step | What it does                                 | Example range                             |
-| :------------------- | :------------- | :--------------------------------------------| :---------------------------------------- |
-| `block_size`         | Fusion opt     | Cell size per task xyz                       | 256, 256, 256                             |
-| `intensity_range`    | Fusion config  | Range of intensity values                    | 0, 65535                                  |
-| `block_scale`        | Fusion opt     | Scaling of cell size                         | 2, 2, 1                                   |
-| `overlap_strategy`   | Edge handling  | Strategy for competing pixels                | avg_blend, lowest_view_wins, or max_blend |
-| `output_zarr_version`| Zarr version   | Set which zarr version you want for output   | 2 or 3                                    |
 
-```
+| Parameter | Feature / step | What it does | Example values |
+| :-------- | :------------- | :----------- | :------------- |
+| `block_size` | Processing | Fusion block size per task in XYZ | [512, 512, 256] |
+| `output_block_size` | Storage | Output Zarr chunk size in XYZ | [256, 256, 128] |
+| `intensity_range` | Intensity handling | Intensity bounds used during fusion | [0, 65535] |
+| `overlap_strategy` | Blending | Selects how overlapping image contributions are combined | avg_blend, lowest_view_wins, max_blend |
+| `output_zarr_version` | Output format | Zarr version used for the output | 2, 3 |
+| `compressor_cname` | Compression | Compression algorithm | zstd, lz4 |
+| `compressor_clevel` | Compression | Compression level | 0–9 |
+| `compressor_shuffle` | Compression | Shuffle filter applied before compression | noshuffle, shuffle, bitshuffle |
+
 <br>
 
 ### Multiscale
-```
-| Parameter               | Feature / step         | What it does                                            | Example range       |
-| :---------------------- | :----------------------| :------------------------------------------------------ | :------------------ |
-| `multiscale_chunk_size` | Optimization           | Output cell size                                        | 128, 128, 128       |
-| `voxel_size`            | Data config            | Voxel size of data in zyx                               | 1.0, .748, .748     |
-| `n_lvls`                | Output scale handling  | Num levels to multiscale including base level           | 7                   |
-| `scale_factor`          | Entropy config         | Scaling factor per level for entropy                    | [2,2,2],...num lvls |
-| `target_block_size_mb`  | Optimization           | Per worker block size                                   | 256                 |
-| `base_level`            | Output scale config    | Existing base res level                                 | 0                   |
 
-```
+| Parameter | Feature / step | What it does | Example values |
+| :-------- | :------------- | :----------- | :------------- |
+| `chunk_size` | Storage | Output chunk size in ZYX | [128, 128, 128] |
+| `voxel_size` | Spatial calibration | Voxel spacing in ZYX; the CLI reads this from dataset metadata | Dataset-dependent |
+| `n_lvls` | Resolution levels | Number of levels, including the base level | 6 |
+| `scale_factor` | Downsampling | List of ZYX factors between levels; requires `n_lvls - 1` entries | [1, 2, 2] or [2, 2, 2] per transition |
+| `base_level` | Input resolution | Existing resolution level used to build the pyramid | 0 |
+| `compressor_cname` | Compression | Compression algorithm | zstd, lz4 |
+| `compressor_clevel` | Compression | Compression level | 0–9 |
+| `compressor_shuffle` | Compression | Shuffle filter applied before compression | noshuffle, shuffle, bitshuffle |
 
----
-
-<br>
-
-## Tuning Guide
-
-The alignment workflow has three main components: **peak detection, matching, and solving**. These components are tuned together, and the matching and solver stages can be run progressively through **rigid, affine, and split-affine alignment**.
-
-### 1. Peak Detection
-
-* **Inspect Your Data:** Start by understanding what your data looks like and what type of registration it requires. Determine whether feature-based registration is appropriate and whether the misalignment can be corrected with a rigid transformation or requires affine deformation.
-
-* **Tune Peak Detection:** Choose a downsampling level that balances dataset size, runtime, and the precision required for alignment. Sigma should correspond to the expected size of the features you want to detect, while the threshold controls how much noise is allowed through. Interest-point quality and spatial coverage are equally important and have the greatest impact on alignment performance.
-
-* **Inspect the Peaks:** Use `evaluation/ip_metrics_and_viz.py` to visualize the detected peaks and confirm that they provide sufficient spatial coverage across the dataset.
-
-### 2. Matching
-
-The key matching metrics are correspondence quality, match quantity, spatial coverage, and the residual error between matched points after alignment.
-
-* **Rigid Matching:** Because the rigid model has fewer degrees of freedom, you can generally allow more matches to produce a robust estimate of translation and rotation.
-
-* **Affine Matching:** Match quality becomes more important because incorrect correspondences can introduce unwanted scaling, shear, or deformation. Stricter filtering is typically required.
-
-* **Split-Affine Matching:** Spatial coverage is critical. Ensure that each split contains enough real correspondences and synthetic points to remain connected and well constrained during optimization.
-
-* **Inspect the Matches:** Use `evaluation/match_viz.py` to visualize the matches. Confirm that they span the regions being aligned and provide sufficient coverage throughout the dataset.
-
-### 3. Solver
-
-The solver iteratively optimizes the alignment through the rigid, affine, and split-affine stages. Each stage begins from the result of the previous stage and introduces additional model flexibility.
-
-During optimization, the solver can remove poor correspondences based on their residual error. Use the absolute and relative error thresholds to control this outlier rejection. If the maximum error is significantly higher than the average error, the thresholds may need to be stricter.
-  
 ---
 
 <br>
 
 ## Build Package
 
-### Using the Built `.whl` File
+Build a package when distributing Rhapso to another environment, such as an AWS cluster. Building is not required for the CLI setup described in [Get started](#get-started).
 
-1. **Build the source distribution and `.whl` file from the repository root:**
-  ```sh
-  cd /path/to/Rhapso
-  python -m pip install --upgrade build
-  python -m build
-  ```
-  The distributions will appear in the `dist` directory. Do not rename the wheel because its filename contains package compatibility metadata (for example, `rhapso-<version>-py3-none-any.whl`).
+From the repository root:
 
----
+```bash
+uv build
+```
 
-<br>
-<br>
-<br>
+The wheel (`.whl`) and source distribution (`.tar.gz`) are written to `dist/`.
+
+Use the wheel to install your version of Rhapso on other machines. Keep its generated filename unchanged.
