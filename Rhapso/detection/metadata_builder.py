@@ -45,6 +45,25 @@ class MetadataBuilder:
             cut = int(round(target / 128)) * 128
             cut = max(chunk_lb[axis] + 1, min(cut, chunk_stop[axis] - 1))
 
+            # Each side must have enough voxels for its assigned chunks.
+            cross_section = 1
+            for other_axis in range(len(extents)):
+                if other_axis != axis:
+                    cross_section *= int(extents[other_axis])
+
+            left_capacity = (
+                int(cut) - int(chunk_lb[axis])
+            ) * cross_section
+            right_capacity = (
+                int(chunk_stop[axis]) - int(cut)
+            ) * cross_section
+
+            left_count = max(
+                num_chunks - right_capacity,
+                min(left_count, left_capacity),
+            )
+            right_count = num_chunks - left_count
+
             left_stop = list(chunk_stop)
             left_stop[axis] = cut
 

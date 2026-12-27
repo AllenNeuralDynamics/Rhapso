@@ -2969,14 +2969,7 @@ class MatchingMetrics:
             f"({100.0 * unchanged / total_count:.2f}%)"
         )
 
-        print(
-            "\nGlobally best and worst saved matches "
-            "across all tile pairs:"
-        )
 
-        self.print_match_distance_rows(
-            result["distance_rows"]
-        )
 
         print("=" * 140)
 
@@ -3834,17 +3827,7 @@ class MatchingMetrics:
                 )
             )
 
-            self.print_rigid_edge_diagnostics(
-                edge_table=edge_table,
-                graph=graph,
-            )
 
-            self.print_rigid_loop_closure_diagnostics(
-                loop_table=loop_table,
-                edge_consistency_table=(
-                    edge_consistency_table
-                ),
-            )
 
         # ==========================================================================
         # AFFINE ALL-EDGE + PER-TILE TRANSFORM DIAGNOSTICS

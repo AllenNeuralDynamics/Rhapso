@@ -55,3 +55,9 @@ namespaces = false
 # Preserve the previous setup.py default for non-Python package data.
 [tool.setuptools]
 include-package-data = false
+
+[project.scripts]
+rhapso = "Rhapso.cli:main"
+
+[tool.setuptools.package-data]
+Rhapso = ["pipelines/ray/param/template/*.yml"]

@@ -13,9 +13,9 @@ from Rhapso.r2r.data_prep import DataPrep
 from Rhapso.evaluation.interest_point.matching_metrics import MatchingMetrics
 from Rhapso.pipelines.ray.solver import Solver
 
-REMOTE_PYTHON = "/home/ubuntu/rhapso-py311/bin/python"
-CLUSTER_DIR = (Path(__file__).resolve().parents[1] / "pipelines/ray/aws/config/dev").as_posix()
-CLUSTER_YML = "alignment_cluster_sean.yml"
+REMOTE_PYTHON = os.environ.get("RHAPSO_R2R_REMOTE_PYTHON", '/home/ubuntu/rhapso-py311/bin/python')
+CLUSTER_DIR = os.environ.get("RHAPSO_R2R_CLUSTER_DIR", (Path(__file__).resolve().parents[1] / 'pipelines/ray/aws/config/dev').as_posix())
+CLUSTER_YML = os.environ.get("RHAPSO_R2R_CLUSTER_YML", 'alignment_cluster_sean.yml')
 
 class RegistrationAndAlignment:
     def __init__(

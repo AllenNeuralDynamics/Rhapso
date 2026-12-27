@@ -39,16 +39,18 @@ class TileVolumeReader:
 
     def file_path_for_setup(self, data_global, setup, image_file_prefix):
         """Resolve a setup's image path using the supplied image prefix."""
-        for record in data_global.get("imageLoader", []):
-            if int(record["view_setup"]) != int(setup):
+        for record in data_global.get('imageLoader', []):
+            if int(record['view_setup']) != int(setup):
                 continue
-
-            path = str(record["file_path"])
-            prefix = str(image_file_prefix or "").rstrip("/")
-
+            path = str(record['file_path'])
+            prefix = str(image_file_prefix or '').rstrip('/')
+            if self.file_type == 'tiff':
+                import os
+                from urllib.parse import urlparse
+                if urlparse(path).scheme or os.path.isabs(path):
+                    return path
             return f"{prefix}/{path.lstrip('/')}" if prefix else path
-
-        raise ValueError(f"no imageLoader entry for setup {setup}")
+        raise ValueError(f'no imageLoader entry for setup {setup}')
 
     def sync_zarr_view_sizes(self, data_global, image_file_prefix):
         """Update setup and view sizes from full-resolution Zarr metadata.

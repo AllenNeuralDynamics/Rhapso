@@ -1,8 +1,13 @@
 
+# XML GENERATION
+# -----------------------------------
+run_generate_xml: True
+channel: '561'
+
 # Phase correlation
 xml_input_path: &xml_input_path 's3://aind-scratch-data/sean.fite/HCR_831990_2026-05-11-bigstitcher.xml'
 image_file_prefix: 's3://aind-open-data/HCR_831990_2026-05-11_00-00-00_processed_2026-11-13_20-24-05/image_radial_correction/'
-n5_output_path: &n5_output_file_prefix 's3://aind-scratch-data/sean.fite/ph_corr/HCR_831990-ph-corr/'
+n5_output_path: &n5_output_file_prefix 's3://aind-scratch-data/sean.fite/ph_corr/HCR_831990-ph-corr-9/'
 input_type: 'zarr'
 match_type_rigid: 'translation'
 phase_correlation_label: 'phasecorr'

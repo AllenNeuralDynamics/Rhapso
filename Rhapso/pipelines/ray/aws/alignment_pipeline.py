@@ -66,7 +66,6 @@ matching_cmd_rigid = (
     "    min_inlier_ratio=cfg[\\\"min_inlier_ratio_rigid\\\"],\n"
     "    num_iterations=cfg[\\\"num_iterations_rigid\\\"],\n"
     "    regularization_weight=cfg[\\\"regularization_weight_matching_rigid\\\"],\n"
-    "    image_file_prefix=cfg[\\\"image_file_prefix\\\"],\n"
     ")\n"
     "ipm.run()\n"
     "PY\n"
@@ -97,7 +96,6 @@ matching_cmd_affine = (
     "    min_inlier_ratio=cfg[\\\"min_inlier_ratio_affine\\\"],\n"
     "    num_iterations=cfg[\\\"num_iterations_affine\\\"],\n"
     "    regularization_weight=cfg[\\\"regularization_weight_matching_affine\\\"],\n"
-    "    image_file_prefix=cfg[\\\"image_file_prefix\\\"],\n"
     ")\n"
     "ipm.run()\n"
     "PY\n"
@@ -128,7 +126,6 @@ matching_cmd_split_affine = (
     "    min_inlier_ratio=cfg[\\\"min_inlier_ratio_split_affine\\\"],\n"
     "    num_iterations=cfg[\\\"num_iterations_split_affine\\\"],\n"
     "    regularization_weight=cfg[\\\"regularization_weight_matching_split_affine\\\"],\n"
-    "    image_file_prefix=cfg[\\\"image_file_prefix\\\"],\n"
     ")\n"
     "ipm.run()\n"
     "PY\n"
@@ -299,20 +296,20 @@ subprocess.run(
 )
 
 try:
-    # exec_on_cluster("Detection", unified_yml, detection_cmd, prefix)
-    # detection_qc.run()
-    # exec_on_cluster("Matching (rigid)", unified_yml, matching_cmd_rigid, prefix)
-    # solver_rigid.run()
-    # metrics_rigid.run()
-    # matching_qc_rigid.run()
-    # exec_on_cluster("Matching (affine)", unified_yml, matching_cmd_affine, prefix)
-    # solver_affine.run()
-    # metrics_affine.run()
-    # matching_qc_affine.run()
-    # exec_on_cluster("Split Dataset", unified_yml, split_cmd, prefix)
-    # exec_on_cluster("Matching (split_affine)", unified_yml, matching_cmd_split_affine, prefix)
-    # solver_split_affine.run()
-    # metrics_split_affine.run()
+    exec_on_cluster("Detection", unified_yml, detection_cmd, prefix)
+    detection_qc.run()
+    exec_on_cluster("Matching (rigid)", unified_yml, matching_cmd_rigid, prefix)
+    solver_rigid.run()
+    metrics_rigid.run()
+    matching_qc_rigid.run()
+    exec_on_cluster("Matching (affine)", unified_yml, matching_cmd_affine, prefix)
+    solver_affine.run()
+    metrics_affine.run()
+    matching_qc_affine.run()
+    exec_on_cluster("Split Dataset", unified_yml, split_cmd, prefix)
+    exec_on_cluster("Matching (split_affine)", unified_yml, matching_cmd_split_affine, prefix)
+    solver_split_affine.run()
+    metrics_split_affine.run()
     matching_qc_split_affine.run()
     print("\n✅ Pipeline complete.")
 

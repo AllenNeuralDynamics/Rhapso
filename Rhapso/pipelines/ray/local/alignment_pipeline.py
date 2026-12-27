@@ -9,6 +9,7 @@ from Rhapso.pipelines.ray.split_dataset import SplitDataset
 from Rhapso.evaluation.interest_point.matching_metrics import MatchingMetrics
 from Rhapso.evaluation.interest_point.detection_qc import DetectionQC
 from Rhapso.evaluation.interest_point.matching_qc import MatchingQC
+from Rhapso.util.generate_xml_from_zarr import GenerateXML
 
 os.environ["RAY_DEDUP_LOGS"] = "0"
 
@@ -23,6 +24,13 @@ with open(PARAM_FILE_PATH, "r") as file:
     config = yaml.safe_load(file)
 
 # -- INITIALIZE EACH COMPONENT --
+
+# GENERATE INPUT XML
+generate_xml = GenerateXML(
+    dataset_path=config["image_file_prefix"],
+    output_xml_path=config["xml_file_path_detection"],
+    channel=config["channel"],
+)
 
 # INTEREST POINT DETECTION
 interest_point_detection = InterestPointDetection(
@@ -61,7 +69,6 @@ interest_point_matching_rigid = InterestPointMatching(
     min_inlier_ratio=config['min_inlier_ratio_rigid'],
     num_iterations=config['num_iterations_rigid'],
     regularization_weight=config['regularization_weight_matching_rigid'],
-    image_file_prefix=config['image_file_prefix']
 )             
 
 # INTEREST POINT MATCHING AFFINE
@@ -81,7 +88,6 @@ interest_point_matching_affine = InterestPointMatching(
     min_inlier_ratio=config['min_inlier_ratio_affine'],
     num_iterations=config['num_iterations_affine'],
     regularization_weight=config['regularization_weight_matching_affine'],
-    image_file_prefix=config['image_file_prefix']
 )
 
 # INTEREST POINT MATCHING SPLIT AFFINE
@@ -101,7 +107,6 @@ interest_point_matching_split_affine = InterestPointMatching(
     min_inlier_ratio=config['min_inlier_ratio_split_affine'],
     num_iterations=config['num_iterations_split_affine'],
     regularization_weight=config['regularization_weight_matching_split_affine'],
-    image_file_prefix=config['image_file_prefix']
 )
 
 # SOLVER RIGID
@@ -247,6 +252,8 @@ matching_qc_split_affine = MatchingQC(
 
 # Pipeline Entry
 print("-----STARTING ALIGNMENT PIPELINE------")
+if config.get("run_generate_xml", False):
+    generate_xml.run()
 interest_point_detection.run()
 detection_qc.run()
 print("-----STARTING RIGID-----")

@@ -2,12 +2,7 @@ import numpy as np
 from sklearn.neighbors import KDTree
 import random
 from scipy.linalg import eigh
-import zarr
-from bioio import BioImage
-import bioio_tifffile
-import dask.array as da
 from scipy.spatial import cKDTree
-import s3fs
 import copy
 import re
 
@@ -15,20 +10,10 @@ import re
 Utility class to find interest point match candidates and filter with ransac 
 """
 
-class CustomBioImage(BioImage):
-    def standard_metadata(self):
-        pass
-    
-    def scale(self):
-        pass
-    
-    def time_interval(self):
-        pass
-
 class RansacMatching:
     def __init__(self, data_global, num_neighbors, redundancy, significance, num_required_neighbors, match_type, 
                  inlier_threshold, min_inlier_ratio, num_iterations, model_min_inliers, regularization_weight, 
-                 search_radius, view_registrations, input_type, image_file_prefix, ransac_sample_size):
+                 search_radius, view_registrations, input_type, ransac_sample_size):
         self.data_global = data_global
         self.num_neighbors = num_neighbors
         self.redundancy = redundancy
@@ -43,7 +28,6 @@ class RansacMatching:
         self.search_radius = search_radius
         self.view_registrations = view_registrations
         self.input_type = input_type
-        self.image_file_prefix = image_file_prefix
         self.ransac_sample_size = ransac_sample_size
         self.min_corr = 0.65 if self.match_type == "split-affine" else 0.4
     
@@ -734,36 +718,6 @@ class RansacMatching:
                 )
 
         return correspondence_candidates
-    
-    def get_tile_dims(self, view1):
-        stripped = view1.strip("()")
-        parts = stripped.split(", ")
-        tp_id = int(parts[0].split("=")[1])
-        setup_id = int(parts[1].split("=")[1])
-        
-        image_loader = self.data_global.get('imageLoader', {})
-
-        # Loop through all view entries in the image loader
-        for entry in image_loader:
-            entry_setup = int(entry.get('view_setup', -1))
-            entry_tp = int(entry.get('timepoint', -1))
-
-            if entry_setup == setup_id and entry_tp == tp_id:
-                file_path = self.image_file_prefix + entry.get('file_path')
-                if self.input_type == "tiff":
-                    img = CustomBioImage(file_path, reader=bioio_tifffile.Reader)
-                    dask_array = img.get_dask_stack()[0, 0, 0, :, :, :]
-                    shape = dask_array.shape
-                
-                elif self.input_type == "zarr":
-                    s3 = s3fs.S3FileSystem(anon=False)  
-                    full_path = f"{file_path}/0"
-                    store = s3fs.S3Map(root=full_path, s3=s3)
-                    zarr_array = zarr.open(store, mode='r')
-                    dask_array = da.from_zarr(zarr_array)[0, 0, :, :, :]
-                    shape = dask_array.shape
-        
-                return shape[::-1]  
          
     def invert_transformation_matrix(self, view_2):
         """

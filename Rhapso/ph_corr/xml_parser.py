@@ -116,54 +116,28 @@ class XMLParserPhaseCorrelation:
     
     def parse_image_loader(self, root):
         image_loader_data = []
-        
-        if self.input_type == "zarr":       
-            for il in root.findall(".//ImageLoader/zgroups/zgroup"):
-                view_setup = il.get("setup")
+        if self.input_type == 'zarr':
+            for il in root.findall('.//ImageLoader/zgroups/zgroup'):
+                view_setup = il.get('setup')
                 timepoint = il.get('timepoint') if 'timepoint' in il else il.get('tp')
-                file_path = (il.get("path") or il.findtext("path") or "").strip()
-                channel = file_path.split("_ch_", 1)[1].split(".ome.zarr", 1)[0]
-
-                image_loader_data.append(
-                    {
-                        "view_setup": view_setup,
-                        "timepoint": timepoint,
-                        "series": 1,
-                        "channel": channel,
-                        "file_path": file_path,
-                    }
-                )
-                
-        elif self.input_type == "tiff":
-            if not root.findall(".//ImageLoader/files/FileMapping"):
-                raise Exception("There are no files in this XML")
-            
+                file_path = (il.get('path') or il.findtext('path') or '').strip()
+                channel = file_path.split('_ch_', 1)[1].split('.ome.zarr', 1)[0]
+                image_loader_data.append({'view_setup': view_setup, 'timepoint': timepoint, 'series': 1, 'channel': channel, 'file_path': file_path})
+        elif self.input_type == 'tiff':
+            if not root.findall('.//ImageLoader/files/FileMapping'):
+                raise Exception('There are no files in this XML')
             if not self.check_labels(root):
-                raise Exception("Required labels do not exist")
-
+                raise Exception('Required labels do not exist')
             if not self.check_length(root):
-                raise Exception(
-                    "The amount of view setups, view registrations, and tiles do not match"
-                )
-
-            # Iterate over each file mapping in the XML
-            for fm in root.findall(".//ImageLoader/files/FileMapping"):
-                view_setup = fm.get("view_setup")
-                timepoint = fm.get("timepoint")
-                series = fm.get("series")
-                channel = fm.get("channel")
-                file_path = fm.find("file").text if fm.find("file") is not None else None
-                full_path = self.xml_input_path.replace("dataset-detection.xml", "") + file_path
-                image_loader_data.append(
-                    {
-                        "view_setup": view_setup,
-                        "timepoint": timepoint,
-                        "series": series,
-                        "channel": channel,
-                        "file_path": full_path,
-                    }
-                )
-
+                raise Exception('The amount of view setups, view registrations, and tiles do not match')
+            for fm in root.findall('.//ImageLoader/files/FileMapping'):
+                view_setup = fm.get('view_setup')
+                timepoint = fm.get('timepoint')
+                series = fm.get('series')
+                channel = fm.get('channel')
+                file_path = fm.find('file').text if fm.find('file') is not None else None
+                full_path = file_path
+                image_loader_data.append({'view_setup': view_setup, 'timepoint': timepoint, 'series': series, 'channel': channel, 'file_path': full_path})
         return image_loader_data
 
     def parse(self, xml_content):
