@@ -188,6 +188,10 @@ class NominalMaxProjectionMosaic:
         if not zarr_base:
             raise RuntimeError("No <zarr> base path found in XML ImageLoader")
 
+        # Resolve the separate S3 bucket stored in BDV XML.
+        bucket = (image_loader.findtext("s3bucket") or "").strip()
+        if bucket and not zarr_base.startswith("s3://"):
+            zarr_base = "s3://" + bucket + "/" + zarr_base.lstrip("/")
         zarr_base = zarr_base.rstrip("/") + "/"
         tile_records = []
 

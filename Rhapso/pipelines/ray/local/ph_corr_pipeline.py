@@ -4,6 +4,7 @@ import ray
 from Rhapso.pipelines.ray.phase_correlation import PhaseCorrelation
 from Rhapso.pipelines.ray.solver import Solver
 from Rhapso.evaluation.ph_corr.run_metrics import RunMetrics
+from Rhapso.util.generate_xml_from_zarr import GenerateXML
 
 # Initialize Ray
 ray.init()
@@ -16,6 +17,13 @@ with open(PARAM_FILE_PATH, "r") as file:
     config = yaml.safe_load(file)
 
 # -- INITIALIZE EACH COMPONENT --
+
+# GENERATE INPUT XML
+generate_xml = GenerateXML(
+    dataset_path=config["image_file_prefix"],
+    output_xml_path=config["xml_file_path_detection"],
+    channel=config["channel"],
+)
 
 # PHASE CORRELATION MATCHING
 phase_correlation_matching = PhaseCorrelation(
@@ -68,6 +76,8 @@ run_metrics = RunMetrics(
 )
 
 print("-----STARTING PHASE CORRELATION-----")
+if config.get("run_generate_xml", False):
+    generate_xml.run()
 phase_correlation_matching.run()
 solver_rigid.run()
 run_metrics.run_alignment_metrics()

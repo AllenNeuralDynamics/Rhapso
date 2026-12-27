@@ -1,9 +1,3 @@
-"""Post-detection QC: one dataset, nominal-grid mosaic MIPs, and saved points.
-
-No matching or solver outputs are read. Requires the existing Rhapso image/point
-stack (Dask, Zarr, fsspec/s3fs, pandas/pyarrow) plus Matplotlib and SciPy.
-"""
-
 import csv
 import io
 import itertools
@@ -13,13 +7,17 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlparse
-
 import numpy as np
 from matplotlib import colormaps
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
 from scipy.ndimage import affine_transform
 
+"""Post-detection QC: one dataset, nominal-grid mosaic MIPs, and saved points.
+
+No matching or solver outputs are read. Requires the existing Rhapso image/point
+stack (Dask, Zarr, fsspec/s3fs, pandas/pyarrow) plus Matplotlib and SciPy.
+"""
 
 def _join_uri(base, path):
     path = str(path)
@@ -30,13 +28,20 @@ def _join_uri(base, path):
     return f"{str(base).rstrip('/')}/{path.lstrip('/')}"
 
 
+def _is_tiff_image(path):
+    return urlparse(str(path)).path.lower().endswith((".tif", ".tiff"))
+
 def _open_image_level(root, level, anon):
+    if _is_tiff_image(root):
+        from Rhapso.detection.image_reader import ImageReader
+        image = ImageReader('tiff').open_tiff_stack(str(root))
+        if image.ndim != 6:
+            raise ValueError(f"Expected the TIFF reader's STCZYX stack at {root}; got {image.shape}")
+        return image[0, 0, 0]
     import dask.array as da
-
     path = _join_uri(root, level)
-    if root.startswith("s3://"):
+    if root.startswith('s3://'):
         import s3fs
-
         fs = s3fs.S3FileSystem(anon=anon, skip_instance_cache=True)
         arr = da.from_zarr(s3fs.S3Map(root=path, s3=fs, check=False))
     else:
@@ -45,7 +50,7 @@ def _open_image_level(root, level, anon):
         return arr[0, 0]
     if arr.ndim == 3:
         return arr
-    raise RuntimeError(f"Expected ZYX or TCZYX image at {path}; got {arr.shape}")
+    raise RuntimeError(f'Expected ZYX or TCZYX image at {path}; got {arr.shape}')
 
 
 def _coordinate_map(dataset):
@@ -66,22 +71,26 @@ def _coordinate_map(dataset):
 
 
 def _resolve_sampling(root, target_xyz, anon):
+    if _is_tiff_image(root):
+        target = np.asarray(target_xyz, dtype=float)
+        rounded = np.rint(target)
+        if target.shape != (3,) or not np.isfinite(target).all() or np.any(rounded < 1) or (not np.allclose(target, rounded)):
+            raise ValueError('TIFF QC downsampling needs positive integer XYZ factors.')
+        return ('', tuple((int(v) for v in rounded[::-1])), np.zeros(3))
     import zarr
-
-    if root.startswith("s3://"):
+    if root.startswith('s3://'):
         import fsspec
-
-        group = zarr.open_group(fsspec.get_mapper(root, anon=anon), mode="r")
+        group = zarr.open_group(fsspec.get_mapper(root, anon=anon), mode='r')
     else:
-        group = zarr.open_group(str(Path(root).expanduser()), mode="r")
-    multiscale = group.attrs["multiscales"][0]
-    axes = multiscale.get("axes")
+        group = zarr.open_group(str(Path(root).expanduser()), mode='r')
+    multiscale = group.attrs['multiscales'][0]
+    axes = multiscale.get('axes')
     if axes:
-        names = [axis if isinstance(axis, str) else axis["name"] for axis in axes]
-        if names not in (["z", "y", "x"], ["t", "c", "z", "y", "x"]):
-            raise ValueError(f"Unsupported OME-Zarr axes at {root}: {names}")
-    datasets = multiscale["datasets"]
-    base = next((d for d in datasets if str(d["path"]).strip("/") == "0"), datasets[0])
+        names = [axis if isinstance(axis, str) else axis['name'] for axis in axes]
+        if names not in (['z', 'y', 'x'], ['t', 'c', 'z', 'y', 'x']):
+            raise ValueError(f'Unsupported OME-Zarr axes at {root}: {names}')
+    datasets = multiscale['datasets']
+    base = next((d for d in datasets if str(d['path']).strip('/') == '0'), datasets[0])
     base_scale, base_offset = _coordinate_map(base)
     candidates = []
     for dataset in datasets:
@@ -89,16 +98,12 @@ def _resolve_sampling(root, target_xyz, anon):
         native_xyz = (scale / base_scale)[::-1]
         residual = target_xyz / native_xyz
         rounded = np.rint(residual)
-        if np.all(rounded >= 1) and np.allclose(residual, rounded, rtol=1e-5, atol=1e-5):
-            candidates.append((
-                float(np.prod(native_xyz)), str(dataset["path"]).strip("/"),
-                tuple(int(v) for v in rounded[::-1]),
-                ((offset - base_offset) / base_scale)[::-1],
-            ))
+        if np.all(rounded >= 1) and np.allclose(residual, rounded, rtol=1e-05, atol=1e-05):
+            candidates.append((float(np.prod(native_xyz)), str(dataset['path']).strip('/'), tuple((int(v) for v in rounded[::-1])), ((offset - base_offset) / base_scale)[::-1]))
     if not candidates:
-        raise ValueError(f"Downsample XYZ {tuple(target_xyz)} cannot be sampled from {root}")
+        raise ValueError(f'Downsample XYZ {tuple(target_xyz)} cannot be sampled from {root}')
     _, level, stride, local_origin_xyz = max(candidates, key=lambda item: item[0])
-    return level, stride, local_origin_xyz
+    return (level, stride, local_origin_xyz)
 
 
 def _projection_patch(root, level, stride, anon, plane, bounds):
@@ -172,84 +177,85 @@ class DetectionQC:
             return json.load(file)
 
     def _tiles(self, root):
-        loader = root.find(".//ImageLoader")
+        loader = root.find('.//ImageLoader')
         if loader is None:
-            raise RuntimeError("Detection XML has no ImageLoader")
-        sizes = {
-            int(view.findtext("id")): np.asarray(view.findtext("size").split(), dtype=int)
-            for view in root.findall(".//ViewSetup")
-        }
+            raise RuntimeError('Detection XML has no ImageLoader')
+        sizes = {int(view.findtext('id')): np.asarray(view.findtext('size').split(), dtype=int) for view in root.findall('.//ViewSetup')}
         transforms = {}
         active_setups = set()
-        for registration in root.findall(".//ViewRegistration"):
-            if int(registration.get("timepoint", 0)) != self.timepoint:
+        for registration in root.findall('.//ViewRegistration'):
+            if int(registration.get('timepoint', 0)) != self.timepoint:
                 continue
-            setup = int(registration.get("setup"))
+            setup = int(registration.get('setup'))
             active_setups.add(setup)
-            selected = [vt for vt in registration.findall("ViewTransform")
-                        if vt.findtext("Name") == self.transform_name]
+            selected = [vt for vt in registration.findall('ViewTransform') if vt.findtext('Name') == self.transform_name]
             if len(selected) > 1:
                 raise ValueError(f"Multiple '{self.transform_name}' transforms for setup {setup}")
             if selected:
-                values = np.asarray(selected[0].findtext("affine").replace(",", " ").split(), dtype=float)
+                values = np.asarray(selected[0].findtext('affine').replace(',', ' ').split(), dtype=float)
                 if len(values) != 12 or not np.isfinite(values).all():
-                    raise ValueError(f"Invalid nominal transform for setup {setup}")
+                    raise ValueError(f'Invalid nominal transform for setup {setup}')
                 matrix = values.reshape(3, 4)
-                if not np.allclose(matrix[:, :3], np.eye(3), atol=1e-7, rtol=0):
-                    raise ValueError(
-                        f"Setup {setup}: '{self.transform_name}' must be translation-only "
-                        "for this nominal-grid mosaic"
-                    )
+                if not np.allclose(matrix[:, :3], np.eye(3), atol=1e-07, rtol=0):
+                    raise ValueError(f"Setup {setup}: '{self.transform_name}' must be translation-only for this nominal-grid mosaic")
                 transforms[setup] = matrix[:, 3]
-        missing_views = {
-            int(view.get("setup")) for view in root.findall(".//MissingView")
-            if int(view.get("timepoint", 0)) == self.timepoint
-        }
+        missing_views = {int(view.get('setup')) for view in root.findall('.//MissingView') if int(view.get('timepoint', 0)) == self.timepoint}
         active_setups -= missing_views
-        zarr_element = loader.find("zarr")
-        if self.image_file_prefix:
-            base = self.image_file_prefix
-        elif zarr_element is None or not (zarr_element.text or "").strip():
-            raise RuntimeError("XML has no Zarr base; supply image_file_prefix")
+        file_mappings = loader.findall('./files/FileMapping')
+        if file_mappings:
+            base = self.image_file_prefix or (root.findtext('BasePath') or '.').strip()
+            if not urlparse(base).scheme and (not os.path.isabs(base)):
+                base = str((Path(self.xml_file_path).expanduser().parent / base).resolve())
+            image_groups = []
+            for mapping in file_mappings:
+                path = (mapping.findtext('file') or '').strip()
+                setup = mapping.get('view_setup', mapping.get('setup'))
+                if not path or setup is None:
+                    raise ValueError('TIFF FileMapping needs a view_setup and file path.')
+                image_groups.append(ET.Element('image', setup=setup, timepoint=mapping.get('timepoint', '0'), path=path))
         else:
-            base = zarr_element.text.strip()
-            bucket = (loader.findtext("s3bucket") or "").strip()
-            if not urlparse(base).scheme and bucket:
-                base = f"s3://{bucket}/{base.lstrip('/')}"
-            elif not urlparse(base).scheme and not os.path.isabs(base):
-                xml_parent = self.xml_file_path.rsplit("/", 1)[0] if "/" in self.xml_file_path else "."
-                base = _join_uri(xml_parent, base)
+            zarr_element = loader.find('zarr')
+            if self.image_file_prefix:
+                base = self.image_file_prefix
+            elif zarr_element is None or not (zarr_element.text or '').strip():
+                raise RuntimeError('XML has no image base; supply image_file_prefix')
+            else:
+                base = zarr_element.text.strip()
+                bucket = (loader.findtext('s3bucket') or '').strip()
+                if not urlparse(base).scheme and bucket:
+                    base = f"s3://{bucket}/{base.lstrip('/')}"
+                elif not urlparse(base).scheme and (not os.path.isabs(base)):
+                    xml_parent = self.xml_file_path.rsplit('/', 1)[0] if '/' in self.xml_file_path else '.'
+                    base = _join_uri(xml_parent, base)
+            image_groups = loader.findall('.//zgroup')
         tiles = []
-        for group in loader.findall(".//zgroup"):
-            setup = int(group.get("setup"))
-            tp = int(group.get("timepoint", group.get("tp", 0)))
+        for group in image_groups:
+            setup = int(group.get('setup'))
+            tp = int(group.get('timepoint', group.get('tp', 0)))
             if tp != self.timepoint or setup in missing_views:
                 continue
-            path = (group.get("path") or group.findtext("path") or "").strip()
+            path = (group.get('path') or group.findtext('path') or '').strip()
             if not path:
-                raise RuntimeError(f"No Zarr path for setup {setup}")
+                raise RuntimeError(f'No image path for setup {setup}')
             if setup not in sizes or sizes[setup].shape != (3,) or np.any(sizes[setup] <= 0):
-                raise RuntimeError(f"Invalid/missing ViewSetup size for setup {setup}")
+                raise RuntimeError(f'Invalid/missing ViewSetup size for setup {setup}')
             if self.image_file_prefix and (urlparse(path).scheme or os.path.isabs(path)):
-                path = path.rstrip("/").rsplit("/", 1)[-1]
+                path = path.rstrip('/').rsplit('/', 1)[-1]
             tiles.append(Tile(setup, _join_uri(base, path), sizes[setup], transforms.get(setup)))
         tiles.sort(key=lambda tile: tile.setup)
         if not tiles:
-            raise RuntimeError(f"No Zarr tiles found for timepoint {self.timepoint}")
+            raise RuntimeError(f'No image tiles found for timepoint {self.timepoint}')
         if len({tile.setup for tile in tiles}) != len(tiles):
-            raise RuntimeError("Duplicate Zarr mappings for a setup at the requested timepoint")
+            raise RuntimeError('Duplicate image mappings for a setup at the requested timepoint')
         unmapped = active_setups - {tile.setup for tile in tiles}
         if unmapped:
-            raise RuntimeError(f"Registered setups missing Zarr mappings: {sorted(unmapped)}")
+            raise RuntimeError(f'Registered setups missing image mappings: {sorted(unmapped)}')
         for tile in tiles:
             if tile.translation_xyz is None:
                 if len(tiles) == 1:
                     tile.translation_xyz = np.zeros(3)
                 else:
-                    raise RuntimeError(
-                        f"Setup {tile.setup} has no '{self.transform_name}' transform; "
-                        "cannot place it in a multi-tile mosaic"
-                    )
+                    raise RuntimeError(f"Setup {tile.setup} has no '{self.transform_name}' transform; cannot place it in a multi-tile mosaic")
         return tiles
 
     def _read_points(self, manifest, setup):

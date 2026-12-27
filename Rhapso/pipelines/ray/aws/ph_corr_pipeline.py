@@ -4,6 +4,7 @@ import yaml
 
 from Rhapso.pipelines.ray.solver import Solver
 from Rhapso.evaluation.ph_corr.run_metrics import RunMetrics
+from Rhapso.util.generate_xml_from_zarr import GenerateXML
 
 REMOTE_PYTHON = "/home/ubuntu/rhapso-py311/bin/python"
 REMOTE_CONFIG_PATH = "/tmp/rhapso_alignment.yml"
@@ -76,21 +77,27 @@ run_metrics = RunMetrics(
     output_path=config["alignment_base"].rstrip("/") + "/qc/rigid",
 )
 
+generate_xml = GenerateXML(
+    dataset_path=config["image_file_prefix"],
+    output_xml_path=config["xml_file_path_detection"],
+    channel=config["channel"],
+)
+
 prefix = (Path(__file__).resolve().parent / "config/dev").as_posix()
 unified_yml = "alignment_cluster_sean.yml"
-
 
 def exec_on_cluster(name, yml, cmd, cwd):
     print(f"\n=== {name} ===")
     print("$", " ".join(["ray", "exec", yml, cmd]))
     subprocess.run(["ray", "exec", yml, cmd], check=True, cwd=cwd)
 
-
 print("\n=== Start cluster ===")
 print("$", " ".join(["ray", "up", unified_yml, "-y"]))
 subprocess.run(["ray", "up", unified_yml, "-y"], check=True, cwd=prefix)
 
 try:
+    if config.get("run_generate_xml", False):
+        generate_xml.run()
     subprocess.run(
         ["ray", "rsync-up", unified_yml, CONFIG_PATH, REMOTE_CONFIG_PATH],
         check=True,

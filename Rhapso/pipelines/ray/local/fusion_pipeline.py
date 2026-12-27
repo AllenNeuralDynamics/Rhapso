@@ -1,6 +1,5 @@
 from Rhapso.pipelines.ray.affine_fusion import AffineFusion
 from Rhapso.pipelines.ray.multiscale import MultiScale
-from Rhapso.util.ng_link_gen_z1 import NeuroglancerLinkGeneratorZ1
 import yaml
 
 # Point to param file
@@ -35,14 +34,6 @@ multiscale = MultiScale(
     compressor_shuffle=config["compressor_shuffle"]
 )
 
-# ng_link_gen = NeuroglancerLinkGeneratorZ1(      
-#     zarr_paths=config["zarr_paths"],
-#     json_upload_path=config["json_upload_path"],
-#     vmin=config["vmin"],
-#     vmax=config["vmax"],
-# )
-
 # Run pipeline
 fusion.run()
 multiscale.run()
-# ng_link_gen.run()

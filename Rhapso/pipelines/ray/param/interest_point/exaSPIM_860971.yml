@@ -1,11 +1,16 @@
 
+# XML GENERATION
+# -----------------------------------
+run_generate_xml: True
+channel: '561'
+
 # INTEREST POINT DETECTION
 # -----------------------------------
 run_type: 'ray' 
-xml_file_path_detection: 's3://aind-open-data/860971_2026-10-13_15-01-45_processed_2026-10-20_10-33-37/tile_alignment/rhapso_2026-10-23_13-08-35/dataset.xml' 
+xml_file_path_detection: 's3://aind-scratch-data/sean.fite/exaSPIM_860971-33/dataset.xml' 
 image_file_prefix: 's3://aind-open-data/860971_2026-10-13_15-01-45_processed_2026-10-20_10-33-37/flatfield_correction/SPIM.ome.zarr/'
-xml_output_file_path: &detection_xml_output_file_path 's3://aind-scratch-data/sean.fite/exaSPIM_860971-11/rhapso-detection.xml'
-n5_output_file_prefix: &n5_output_file_prefix 's3://aind-scratch-data/sean.fite/exaSPIM_860971-11/'
+xml_output_file_path: &detection_xml_output_file_path 's3://aind-scratch-data/sean.fite/exaSPIM_860971-33/rhapso-detection.xml'
+n5_output_file_prefix: &n5_output_file_prefix 's3://aind-scratch-data/sean.fite/exaSPIM_860971-33/'
 file_type: 'zarr' 
 dsxy: 4
 dsz: 4
@@ -32,8 +37,8 @@ max_plateauwidth: 200
 # -- RIGID --
 run_type_solver_rigid: 'affine'
 xml_file_path_solver_rigid: *detection_xml_output_file_path
-xml_file_path_output_rigid: &rigid_solver_xml_output 's3://aind-scratch-data/sean.fite/exaSPIM_860971-11/rhapso-solver-rigid.xml'
-metrics_output_path_rigid: &rigid_solver_history_output 's3://aind-scratch-data/sean.fite/exaSPIM_860971-11/metrics/rigid-metrics.json'
+xml_file_path_output_rigid: &rigid_solver_xml_output 's3://aind-scratch-data/sean.fite/exaSPIM_860971-33/rhapso-solver-rigid.xml'
+metrics_output_path_rigid: &rigid_solver_history_output 's3://aind-scratch-data/sean.fite/exaSPIM_860971-33/metrics/rigid-metrics.json'
 regularization_weight_solver_rigid: 0.7
 relative_threshold_rigid: 2.5
 absolute_threshold_rigid: 4.0
@@ -43,8 +48,8 @@ fixed_tile_rigid: 'timepoint: 0, setup: 14'
 # -- AFFINE --
 run_type_solver_affine: 'affine'
 xml_file_path_solver_affine: *rigid_solver_xml_output
-xml_file_path_output_affine: &affine_solver_xml_output 's3://aind-scratch-data/sean.fite/exaSPIM_860971-11/rhapso-solver-affine.xml'
-metrics_output_path_affine: &affine_solver_history_output 's3://aind-scratch-data/sean.fite/exaSPIM_860971-11/metrics/affine-metrics.json'
+xml_file_path_output_affine: &affine_solver_xml_output 's3://aind-scratch-data/sean.fite/exaSPIM_860971-33/rhapso-solver-affine.xml'
+metrics_output_path_affine: &affine_solver_history_output 's3://aind-scratch-data/sean.fite/exaSPIM_860971-33/metrics/affine-metrics.json'
 regularization_weight_solver_affine: 0.1
 relative_threshold_affine: 3.0
 absolute_threshold_affine: 5.0
@@ -53,9 +58,9 @@ fixed_tile_affine: 'timepoint: 0, setup: 14'
 
 # -- SPLIT AFFINE --
 run_type_solver_split_affine: 'split-affine'
-xml_file_path_solver_split_affine: 's3://aind-scratch-data/sean.fite/exaSPIM_860971-11/rhapso-split.xml'
-xml_file_path_output_split_affine: &affine_split_solver_xml_output 's3://aind-scratch-data/sean.fite/exaSPIM_860971-11/rhapso-solver-split-affine.xml'
-metrics_output_path_split_affine: &split_affine_solver_history_output 's3://aind-scratch-data/sean.fite/exaSPIM_860971-11/metrics/split-affine-metrics.json'
+xml_file_path_solver_split_affine: 's3://aind-scratch-data/sean.fite/exaSPIM_860971-33/rhapso-split.xml'
+xml_file_path_output_split_affine: &affine_split_solver_xml_output 's3://aind-scratch-data/sean.fite/exaSPIM_860971-33/rhapso-solver-split-affine.xml'
+metrics_output_path_split_affine: &split_affine_solver_history_output 's3://aind-scratch-data/sean.fite/exaSPIM_860971-33/metrics/split-affine-metrics.json'
 regularization_weight_solver_split_affine: 0.1
 relative_threshold_split_affine: 3.0
 absolute_threshold_split_affine: 6.0
@@ -66,7 +71,7 @@ fixed_tile_split_affine:
 # -----------------------------------
 
 xml_file_path_split: *affine_solver_xml_output
-xml_output_file_path_split: &affine_split_xml_output 's3://aind-scratch-data/sean.fite/exaSPIM_860971-11/rhapso-split.xml'
+xml_output_file_path_split: &affine_split_xml_output 's3://aind-scratch-data/sean.fite/exaSPIM_860971-33/rhapso-split.xml'
 n5_path_split: *n5_output_file_prefix
 point_density: 1.0
 min_points: 20
@@ -148,18 +153,18 @@ alignment_base: *n5_output_file_prefix
 # -- RIGID --
 pre_xml_path_rigid: *detection_xml_output_file_path
 post_xml_path_rigid: *rigid_solver_xml_output
-solver_history_path_rigid: 's3://aind-scratch-data/sean.fite/exaSPIM_860971-11/affine-solver_metrics.txt'
+solver_history_path_rigid: 's3://aind-scratch-data/sean.fite/exaSPIM_860971-33/affine-solver_metrics.txt'
 
 # -- AFFINE --
 pre_xml_path_affine: *rigid_solver_xml_output
 post_xml_path_affine: *affine_solver_xml_output
-solver_history_path_affine: 's3://aind-scratch-data/sean.fite/exaSPIM_860971-11/affine-solver_metrics.txt'
+solver_history_path_affine: 's3://aind-scratch-data/sean.fite/exaSPIM_860971-33/affine-solver_metrics.txt'
 
 # -- SPLIT AFFINE --
 pre_xml_path_split_affine: *affine_solver_xml_output
 post_xml_path_split_affine: *affine_split_solver_xml_output
 split_xml_path_split_affine: *affine_split_xml_output
-solver_history_path_split_affine: 's3://aind-scratch-data/sean.fite/exaSPIM_860971-11/split-affine-solver_metrics.txt'
+solver_history_path_split_affine: 's3://aind-scratch-data/sean.fite/exaSPIM_860971-33/split-affine-solver_metrics.txt'
 
 detection_qc_downsample_xyz: [32.0, 32.0, 32.0]
 matching_qc_downsample_xyz: [32.0, 32.0, 32.0]

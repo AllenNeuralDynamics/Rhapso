@@ -86,7 +86,7 @@ class FuseCell:
         return self.open_zarr_array(path, mode=mode)
     
     def write_block(self, fused_block_zyx, out_offset_xyz):
-        out = self.open_zarr_array(self.output_path, mode="r+")
+        out = self.open_zarr(self.clean_path(self.output_path) + "/0", mode="r+")
         x0, y0, z0 = map(int, out_offset_xyz)
         z_len, y_len, x_len = fused_block_zyx.shape
 
